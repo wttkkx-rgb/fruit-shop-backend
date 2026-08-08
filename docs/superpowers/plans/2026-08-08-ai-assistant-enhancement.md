@@ -127,7 +127,7 @@ import java.util.Locale;
 public enum AiTopic {
     REPLENISHMENT_PLAN(List.of("补货计划", "补货数量", "未来七天", "七天补货", "备货")),
     DAILY_REPORT(List.of("经营日报", "日报", "总结")),
-    TOMORROW_PRIORITIES(List.of("明天", "明日", "待办", "优先级")),
+    TOMORROW_PRIORITIES(List.of("明天", "明日", "待办")),
     CUSTOMER_CHURN(List.of("流失", "不活跃", "召回", "沉睡")),
     ACTIVITY_PLAN(List.of("活动", "策划", "周末")),
     PRICING_ADVICE(List.of("定价", "调价")),
