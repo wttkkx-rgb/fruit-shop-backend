@@ -113,4 +113,63 @@ class AiAnalyticsServiceTest {
         assertTrue(String.valueOf(result.get("summary")).contains("0 单"));
         assertEquals(6, ((List<?>) result.get("rows")).size());
     }
+
+    @Test
+    void 热销商品按近七天销量排序() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeHotProducts(sampleContext());
+
+        assertEquals("热销商品", result.get("title"));
+        assertTrue(String.valueOf(result.get("summary")).contains("6 件"));
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(2, rows.size());
+        assertEquals(4, rows.get(0).get("quantity"));
+        assertEquals("红富士苹果", rows.get(0).get("name"));
+    }
+
+    @Test
+    void 品类趋势聚合销量() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeCategoryTrend(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(2, rows.size());
+        assertEquals("苹果", rows.get(0).get("category"));
+        assertEquals(4, rows.get(0).get("quantity"));
+    }
+
+    @Test
+    void 毛利机会只列出折扣大且销量达标的商品() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeMarginOpportunity(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("红富士苹果", rows.get(0).get("name"));
+        assertEquals("8.00", String.valueOf(rows.get(0).get("potential")));
+    }
+
+    @Test
+    void 滞销诊断找出高库存无销量商品() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeSlowMoving(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("海南芒果", rows.get(0).get("name"));
+        assertTrue(String.valueOf(result.get("advice")).contains("清仓"));
+    }
+
+    @Test
+    void 定价建议覆盖高库存商品() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computePricingAdvice(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        Map<String, Object> mango = rows.stream()
+                .filter(r -> "海南芒果".equals(r.get("name")))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(String.valueOf(mango.get("advice")).contains("库存偏高"));
+    }
 }

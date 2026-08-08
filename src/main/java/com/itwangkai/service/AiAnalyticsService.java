@@ -162,6 +162,188 @@ public class AiAnalyticsService {
                         "低库存商品请按补货建议及时补货。"));
     }
 
+    public Map<String, Object> hotProducts() {
+        return computeHotProducts(loadContext());
+    }
+
+    Map<String, Object> computeHotProducts(Context ctx) {
+        List<Order> weekOrders = salesOrders(ctx, 7);
+        Map<String, Integer> quantity = quantityByProduct(ctx, weekOrders);
+        Map<String, BigDecimal> revenue = revenueByProduct(ctx, weekOrders);
+        Map<String, Product> productById = productById(ctx);
+        int totalQuantity = quantity.values().stream().mapToInt(Integer::intValue).sum();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        List<String> advice = new ArrayList<>();
+        quantity.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+                .limit(5)
+                .forEach(entry -> {
+                    Product product = productById.get(entry.getKey());
+                    String name = product == null ? entry.getKey() : product.getName();
+                    BigDecimal rev = revenue.getOrDefault(entry.getKey(), BigDecimal.ZERO);
+                    String share = totalQuantity == 0
+                            ? "0%"
+                            : Math.round(entry.getValue() * 100.0 / totalQuantity) + "%";
+                    rows.add(row("name", name, "quantity", entry.getValue(),
+                            "revenue", rev.setScale(2, RoundingMode.HALF_UP), "share", share));
+                    advice.add(name + " 销量领先，建议保持库存充足并作为主推商品。");
+                });
+        String summary = totalQuantity == 0
+                ? "近 7 天暂无销售数据。"
+                : "近 7 天共售出 " + totalQuantity + " 件商品，前五名如下：";
+        return result("热销商品", summary,
+                List.of(col("name", "商品"), col("quantity", "销量(件)"),
+                        col("revenue", "销售额(元)"), col("share", "占比")),
+                rows, advice);
+    }
+
+    public Map<String, Object> categoryTrend() {
+        return computeCategoryTrend(loadContext());
+    }
+
+    Map<String, Object> computeCategoryTrend(Context ctx) {
+        List<Order> weekOrders = salesOrders(ctx, 7);
+        Map<String, Product> productById = productById(ctx);
+        Set<String> orderIds = weekOrders.stream().map(Order::getId).collect(Collectors.toSet());
+        Map<String, Integer> categoryQuantity = new HashMap<>();
+        for (OrderProduct op : ctx.orderProducts) {
+            if (!orderIds.contains(op.getOrderId())) {
+                continue;
+            }
+            Product product = productById.get(op.getProductId());
+            String category = product == null || product.getCategory() == null
+                    ? "未分类" : product.getCategory();
+            categoryQuantity.merge(category,
+                    op.getQuantity() == null ? 0 : op.getQuantity(), Integer::sum);
+        }
+        List<Map<String, Object>> rows = categoryQuantity.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+                .limit(6)
+                .map(e -> row("category", e.getKey(), "quantity", e.getValue()))
+                .toList();
+        String summary = rows.isEmpty()
+                ? "近 7 天暂无品类销量数据。"
+                : "近 7 天各品类销量：" + rows.stream()
+                        .map(r -> r.get("category") + " " + r.get("quantity") + " 件")
+                        .collect(Collectors.joining("，")) + "。";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("销量最高的品类建议备足库存，并优先安排在推荐位。");
+        return result("品类趋势", summary,
+                List.of(col("category", "品类"), col("quantity", "近7天销量(件)")),
+                rows, advice);
+    }
+
+    public Map<String, Object> marginOpportunity() {
+        return computeMarginOpportunity(loadContext());
+    }
+
+    Map<String, Object> computeMarginOpportunity(Context ctx) {
+        Map<String, Integer> weekQuantity = quantityByProduct(ctx, salesOrders(ctx, 7));
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        for (Product p : ctx.products) {
+            if (p.getPrice() == null || p.getOriginalPrice() == null
+                    || p.getOriginalPrice().compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            BigDecimal discount = p.getPrice().divide(p.getOriginalPrice(), 2, RoundingMode.HALF_UP);
+            int quantity = weekQuantity.getOrDefault(p.getId(), 0);
+            if (discount.compareTo(new BigDecimal("0.90")) >= 0 || quantity < 3) {
+                continue;
+            }
+            BigDecimal potential = p.getOriginalPrice().subtract(p.getPrice())
+                    .multiply(BigDecimal.valueOf(quantity));
+            candidates.add(row("name", p.getName(),
+                    "price", p.getPrice().setScale(2, RoundingMode.HALF_UP),
+                    "original", p.getOriginalPrice().setScale(2, RoundingMode.HALF_UP),
+                    "discount", discount.multiply(BigDecimal.TEN)
+                            .setScale(1, RoundingMode.HALF_UP).toPlainString() + " 折",
+                    "quantity", quantity,
+                    "potential", potential.setScale(2, RoundingMode.HALF_UP)));
+        }
+        candidates.sort(Comparator.comparing(
+                (Map<String, Object> m) -> (BigDecimal) m.get("potential")).reversed());
+        List<Map<String, Object>> rows = candidates.stream().limit(5).toList();
+        String summary = rows.isEmpty()
+                ? "当前未发现明显的毛利提升机会。"
+                : "发现 " + rows.size() + " 款折扣较大且有一定销量的商品，可尝试小幅提价。";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("对折扣大、销量高的商品，可先小幅提价 5% 观察销量变化。");
+        return result("毛利机会", summary,
+                List.of(col("name", "商品"), col("price", "现价(元)"), col("original", "原价(元)"),
+                        col("discount", "折扣"), col("quantity", "近7天销量(件)"),
+                        col("potential", "潜在毛利空间(元)")),
+                rows, advice);
+    }
+
+    public Map<String, Object> slowMoving() {
+        return computeSlowMoving(loadContext());
+    }
+
+    Map<String, Object> computeSlowMoving(Context ctx) {
+        Map<String, Integer> weekQuantity = quantityByProduct(ctx, salesOrders(ctx, 7));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Product p : ctx.products) {
+            int quantity = weekQuantity.getOrDefault(p.getId(), 0);
+            int stock = p.getStock() == null ? 0 : p.getStock();
+            if (quantity == 0 && stock >= LOW_STOCK_THRESHOLD) {
+                rows.add(row("name", p.getName(), "stock", stock,
+                        "quantity", 0, "advice", "建议促销或降价清仓"));
+            }
+        }
+        rows.sort(Comparator.comparing(
+                (Map<String, Object> m) -> (Integer) m.get("stock")).reversed());
+        rows = rows.stream().limit(6).toList();
+        String summary = rows.isEmpty()
+                ? "未发现滞销商品，库存结构良好。"
+                : "发现 " + rows.size() + " 款近 7 天无销量且库存偏高的商品：";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("对滞销商品可采用组合促销、降价清仓等方式，减少损耗与占用。");
+        return result("滞销诊断", summary,
+                List.of(col("name", "商品"), col("stock", "当前库存(件)"),
+                        col("quantity", "近7天销量(件)"), col("advice", "建议")),
+                rows, advice);
+    }
+
+    public Map<String, Object> pricingAdvice() {
+        return computePricingAdvice(loadContext());
+    }
+
+    Map<String, Object> computePricingAdvice(Context ctx) {
+        Map<String, Integer> weekQuantity = quantityByProduct(ctx, salesOrders(ctx, 7));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Product p : ctx.products) {
+            if (p.getPrice() == null) {
+                continue;
+            }
+            int quantity = weekQuantity.getOrDefault(p.getId(), 0);
+            int stock = p.getStock() == null ? 0 : p.getStock();
+            String advice;
+            if (quantity >= 10 && stock < LOW_STOCK_THRESHOLD) {
+                advice = "热销且库存低，维持现价并优先补货";
+            } else if (quantity >= 5) {
+                advice = "销量稳定，可尝试小幅提价或捆绑销售";
+            } else if (stock >= 30) {
+                advice = "库存偏高，建议降价或组合促销";
+            } else {
+                advice = "维持现价，观察销量";
+            }
+            rows.add(row("name", p.getName(),
+                    "price", p.getPrice().setScale(2, RoundingMode.HALF_UP),
+                    "quantity", quantity, "stock", stock, "advice", advice));
+        }
+        rows.sort(Comparator.comparing(
+                (Map<String, Object> m) -> (Integer) m.get("quantity")).reversed());
+        rows = rows.stream().limit(8).toList();
+        String summary = "结合近 7 天销量与当前库存，给出 " + rows.size() + " 款重点商品定价建议。";
+        return result("定价建议", summary,
+                List.of(col("name", "商品"), col("price", "现价(元)"), col("quantity", "近7天销量(件)"),
+                        col("stock", "库存(件)"), col("advice", "建议")),
+                rows, List.of("定价调整后建议观察 3–5 天销量再决定是否进一步调整。"));
+    }
+
     // ===== 通用辅助 =====
 
     private static Map<String, Object> result(String title, String summary,
