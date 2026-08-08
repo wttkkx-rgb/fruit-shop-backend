@@ -172,4 +172,38 @@ class AiAnalyticsServiceTest {
                 .orElseThrow();
         assertTrue(String.valueOf(mango.get("advice")).contains("库存偏高"));
     }
+
+    @Test
+    void 库存预警列出低库存并按库存升序() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeInventoryRisk(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(2, rows.size());
+        assertEquals("云南蓝莓", rows.get(0).get("name"));
+        assertEquals(4, rows.get(0).get("suggest"));
+        assertEquals("红富士苹果", rows.get(1).get("name"));
+    }
+
+    @Test
+    void 补货计划只输出需要补货的商品() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeReplenishmentPlan(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("云南蓝莓", rows.get(0).get("name"));
+        assertEquals(4, rows.get(0).get("suggest"));
+    }
+
+    @Test
+    void 采购建议按建议采购量排序() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computePurchaseAdvice(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(2, rows.size());
+        assertEquals("云南蓝莓", rows.get(0).get("name"));
+        assertEquals(4, rows.get(0).get("suggest"));
+    }
 }

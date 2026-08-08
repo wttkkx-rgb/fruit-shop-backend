@@ -344,6 +344,102 @@ public class AiAnalyticsService {
                 rows, List.of("定价调整后建议观察 3–5 天销量再决定是否进一步调整。"));
     }
 
+    public Map<String, Object> inventoryRisk() {
+        return computeInventoryRisk(loadContext());
+    }
+
+    Map<String, Object> computeInventoryRisk(Context ctx) {
+        Map<String, Integer> weekQuantity = quantityByProduct(ctx, salesOrders(ctx, 7));
+        List<Product> lowStock = ctx.products.stream()
+                .filter(p -> (p.getStock() == null ? 0 : p.getStock()) < LOW_STOCK_THRESHOLD)
+                .sorted(Comparator.comparingInt(p -> p.getStock() == null ? 0 : p.getStock()))
+                .toList();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Product p : lowStock) {
+            int stock = p.getStock() == null ? 0 : p.getStock();
+            int weekQty = weekQuantity.getOrDefault(p.getId(), 0);
+            int daily = (int) Math.ceil(weekQty / 7.0);
+            int suggest = Math.max(0, daily * 7 - stock);
+            String status = stock == 0 ? "已售罄" : "库存偏低";
+            rows.add(row("name", p.getName(), "stock", stock, "status", status, "suggest", suggest));
+        }
+        String summary = rows.isEmpty()
+                ? "当前库存整体正常，暂无需要紧急补货的商品。"
+                : "当前低库存或售罄商品 " + rows.size() + " 件：";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("建议结合近 7 天销量优先补足上表中的商品。");
+        return result("库存预警", summary,
+                List.of(col("name", "商品"), col("stock", "当前库存(件)"),
+                        col("status", "状态"), col("suggest", "建议补货(件)")),
+                rows, advice);
+    }
+
+    public Map<String, Object> replenishmentPlan() {
+        return computeReplenishmentPlan(loadContext());
+    }
+
+    Map<String, Object> computeReplenishmentPlan(Context ctx) {
+        Map<String, Integer> weekQuantity = quantityByProduct(ctx, salesOrders(ctx, 7));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Product p : ctx.products) {
+            int quantity = weekQuantity.getOrDefault(p.getId(), 0);
+            int stock = p.getStock() == null ? 0 : p.getStock();
+            int daily = (int) Math.ceil(quantity / 7.0);
+            int suggest = Math.max(0, daily * 7 - stock);
+            if (suggest > 0) {
+                rows.add(row("name", p.getName(), "daily", daily, "stock", stock, "suggest", suggest));
+            }
+        }
+        rows.sort(Comparator.comparing(
+                (Map<String, Object> m) -> (Integer) m.get("suggest")).reversed());
+        rows = rows.stream().limit(8).toList();
+        String summary = rows.isEmpty()
+                ? "按当前销量，未来 7 天暂无需要补货的商品。"
+                : "未来 7 天建议补货 " + rows.size() + " 款商品，估算口径为“日均销量 × 7 − 当前库存”。";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("请优先采购建议量较大的商品，并预留 5% 的损耗余量。");
+        return result("补货计划", summary,
+                List.of(col("name", "商品"), col("daily", "日均销量(件)"),
+                        col("stock", "当前库存(件)"), col("suggest", "建议补货(件)")),
+                rows, advice);
+    }
+
+    public Map<String, Object> purchaseAdvice() {
+        return computePurchaseAdvice(loadContext());
+    }
+
+    Map<String, Object> computePurchaseAdvice(Context ctx) {
+        Map<String, Integer> weekQuantity = quantityByProduct(ctx, salesOrders(ctx, 7));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Product p : ctx.products) {
+            int quantity = weekQuantity.getOrDefault(p.getId(), 0);
+            if (quantity < 1) {
+                continue;
+            }
+            int stock = p.getStock() == null ? 0 : p.getStock();
+            int daily = (int) Math.ceil(quantity / 7.0);
+            int suggest = Math.max(0, daily * 7 - stock);
+            rows.add(row("name", p.getName(),
+                    "category", p.getCategory() == null ? "-" : p.getCategory(),
+                    "daily", daily, "stock", stock, "suggest", suggest));
+        }
+        rows.sort(Comparator.comparing(
+                (Map<String, Object> m) -> (Integer) m.get("suggest")).reversed());
+        rows = rows.stream().limit(8).toList();
+        String summary = rows.isEmpty()
+                ? "当前没有需要采购的商品。"
+                : "结合近 7 天销量与库存，建议按以下顺序安排下一批采购：";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("优先采购销量高且库存低的品类；水果类商品注意控制单次采购量以减少损耗。");
+        return result("采购建议", summary,
+                List.of(col("name", "商品"), col("category", "品类"), col("daily", "日均销量(件)"),
+                        col("stock", "当前库存(件)"), col("suggest", "建议采购(件)")),
+                rows, advice);
+    }
+
     // ===== 通用辅助 =====
 
     private static Map<String, Object> result(String title, String summary,
