@@ -1,7 +1,6 @@
 package com.itwangkai.service;
 
 import com.itwangkai.common.MerchantContext;
-import com.itwangkai.mapper.AfterSalesMapper;
 import com.itwangkai.mapper.AiMessageMapper;
 import com.itwangkai.mapper.AiPromptMapper;
 import com.itwangkai.mapper.AiSessionMapper;
@@ -22,7 +21,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -49,9 +47,6 @@ public class AiAssistantService {
 
     @Autowired
     private ProductMapper productMapper;
-
-    @Autowired
-    private AfterSalesMapper afterSalesMapper;
 
     public Map<String, Object> overview() {
         List<Order> orders = orderMapper.list(MerchantContext.MERCHANT_ID);
