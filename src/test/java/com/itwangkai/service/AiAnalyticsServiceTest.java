@@ -1,0 +1,116 @@
+package com.itwangkai.service;
+
+import com.itwangkai.pojo.Customer;
+import com.itwangkai.pojo.Order;
+import com.itwangkai.pojo.OrderProduct;
+import com.itwangkai.pojo.Product;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class AiAnalyticsServiceTest {
+
+    private static Product product(String id, String name, String category,
+                                   String price, String originalPrice, int stock) {
+        Product product = new Product();
+        product.setId(id);
+        product.setName(name);
+        product.setCategory(category);
+        product.setPrice(new BigDecimal(price));
+        product.setOriginalPrice(new BigDecimal(originalPrice));
+        product.setStock(stock);
+        return product;
+    }
+
+    private static Order order(String id, String customerId, String status,
+                               LocalDateTime paidAt, String totalAmount) {
+        Order order = new Order();
+        order.setId(id);
+        order.setOrderNo(id);
+        order.setCustomerId(customerId);
+        order.setOrderStatus(status);
+        order.setPaidAt(paidAt);
+        order.setTotalAmount(new BigDecimal(totalAmount));
+        return order;
+    }
+
+    private static OrderProduct orderProduct(String id, String orderId, String productId,
+                                             int quantity, String subtotal) {
+        OrderProduct op = new OrderProduct();
+        op.setId(id);
+        op.setOrderId(orderId);
+        op.setProductId(productId);
+        op.setQuantity(quantity);
+        op.setSubtotal(new BigDecimal(subtotal));
+        return op;
+    }
+
+    private static Customer customer(String id, String name, String city, String level) {
+        Customer customer = new Customer();
+        customer.setId(id);
+        customer.setName(name);
+        customer.setCity(city);
+        customer.setMemberLevel(level);
+        return customer;
+    }
+
+    private static AiAnalyticsService.Context sampleContext() {
+        AiAnalyticsService.Context ctx = new AiAnalyticsService.Context();
+        ctx.products = List.of(
+                product("P1", "红富士苹果", "苹果", "10.00", "12.00", 8),
+                product("P2", "云南蓝莓", "蓝莓", "15.00", "18.00", 3),
+                product("P3", "海南芒果", "芒果", "20.00", "20.00", 50));
+        LocalDateTime now = LocalDateTime.now();
+        ctx.orders = List.of(
+                order("O1", "C1", "completed", now.minusHours(2), "60.00"),
+                order("O2", "C2", "pendingShipment", now.minusHours(1), "30.00"),
+                order("O3", "C1", "cancelled", now.minusDays(10), "20.00"));
+        ctx.orderProducts = List.of(
+                orderProduct("OP1", "O1", "P1", 4, "40.00"),
+                orderProduct("OP2", "O1", "P2", 1, "15.00"),
+                orderProduct("OP3", "O2", "P2", 1, "15.00"),
+                orderProduct("OP4", "O3", "P1", 1, "10.00"));
+        ctx.customers = List.of(
+                customer("C1", "客户A", "上海", "vip"),
+                customer("C2", "客户B", "北京", "gold"),
+                customer("C3", "客户C", "广州", "normal"));
+        ctx.customerAggregates = Map.of(
+                "C1", Map.of("orderCount", 2, "totalSpent", 80.00, "lastOrderAt", now.minusHours(2)),
+                "C2", Map.of("orderCount", 1, "totalSpent", 30.00, "lastOrderAt", now.minusHours(1)),
+                "C3", Map.of("orderCount", 3, "totalSpent", 120.00, "lastOrderAt", now.minusDays(40)));
+        ctx.afterSales = List.of();
+        ctx.shippings = List.of();
+        ctx.logistics = List.of();
+        return ctx;
+    }
+
+    @Test
+    void 今日概览统计今日成交库存与待发货() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeTodayOverview(sampleContext());
+
+        assertEquals("今日经营概览", result.get("title"));
+        String summary = String.valueOf(result.get("summary"));
+        assertTrue(summary.contains("2 单"), summary);
+        assertTrue(summary.contains("90.00"), summary);
+        assertTrue(summary.contains("45.00"), summary);
+        assertTrue(summary.contains("2 件"), summary);
+        assertTrue(summary.contains("1 单"), summary);
+        assertEquals(6, ((List<?>) result.get("rows")).size());
+    }
+
+    @Test
+    void 无数据时今日概览返回零值不报错() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeTodayOverview(new AiAnalyticsService.Context());
+
+        assertTrue(String.valueOf(result.get("summary")).contains("0 单"));
+        assertEquals(6, ((List<?>) result.get("rows")).size());
+    }
+}
