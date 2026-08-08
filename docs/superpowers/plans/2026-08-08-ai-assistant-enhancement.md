@@ -2244,12 +2244,13 @@ import remarkGfm from 'remark-gfm'
 ```jsx
                           <div className="ai-message-bubble">
                             {isAssistant ? (
-                              <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                className="ai-message-markdown"
-                              >
-                                {item.content}
-                              </ReactMarkdown>
+                              <div className="ai-message-markdown">
+                                <ReactMarkdown
+                                  remarkPlugins={[remarkGfm]}
+                                >
+                                  {item.content}
+                                </ReactMarkdown>
+                              </div>
                             ) : (
                               <div className="ai-message-text">
                                 {item.content}
@@ -2272,12 +2273,13 @@ import remarkGfm from 'remark-gfm'
 ```jsx
                     <div className="ai-message-bubble">
                       {isAssistant ? (
-                        <ReactMarkdown
-                          remarkPlugins={[remarkGfm]}
-                          className="ai-message-markdown"
-                        >
-                          {item.content}
-                        </ReactMarkdown>
+                        <div className="ai-message-markdown">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                          >
+                            {item.content}
+                          </ReactMarkdown>
+                        </div>
                       ) : (
                         <div className="ai-message-text">
                           {item.content}
