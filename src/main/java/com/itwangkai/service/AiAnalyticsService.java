@@ -820,6 +820,119 @@ public class AiAnalyticsService {
         };
     }
 
+    public Map<String, Object> dailyReport() {
+        return computeDailyReport(loadContext());
+    }
+
+    Map<String, Object> computeDailyReport(Context ctx) {
+        LocalDate today = LocalDate.now();
+        List<Order> todayOrders = ctx.orders.stream()
+                .filter(o -> o.getPaidAt() != null && o.getPaidAt().toLocalDate().equals(today))
+                .toList();
+        BigDecimal todaySales = todayOrders.stream()
+                .map(o -> o.getTotalAmount() == null ? BigDecimal.ZERO : o.getTotalAmount())
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        long lowStock = ctx.products.stream()
+                .filter(p -> (p.getStock() == null ? 0 : p.getStock()) < LOW_STOCK_THRESHOLD)
+                .count();
+        long pendingShipment = ctx.orders.stream()
+                .filter(o -> "pendingShipment".equals(o.getOrderStatus()))
+                .count();
+        long pendingAfterSales = ctx.afterSales.stream()
+                .filter(a -> "pending".equals(a.getStatus()))
+                .count();
+        List<Map<String, Object>> rows = List.of(
+                row("metric", "今日销售额", "value", money(todaySales) + " 元"),
+                row("metric", "今日订单", "value", todayOrders.size() + " 单"),
+                row("metric", "累计订单", "value", ctx.orders.size() + " 单"),
+                row("metric", "在售商品", "value", ctx.products.size() + " 款"),
+                row("metric", "低库存商品", "value", lowStock + " 件"),
+                row("metric", "待发货订单", "value", pendingShipment + " 单"),
+                row("metric", "售后待处理", "value", pendingAfterSales + " 单"));
+        String summary = "今日经营日报：销售额 " + money(todaySales) + " 元，成交 "
+                + todayOrders.size() + " 单；低库存商品 " + lowStock + " 件，待发货 "
+                + pendingShipment + " 单，售后待处理 " + pendingAfterSales + " 单。";
+        return result("经营日报", summary,
+                List.of(col("metric", "指标"), col("value", "数值")),
+                rows, List.of("明日优先处理发货、补货与售后事项，具体见“明日重点”。"));
+    }
+
+    public Map<String, Object> tomorrowPriorities() {
+        return computeTomorrowPriorities(loadContext());
+    }
+
+    Map<String, Object> computeTomorrowPriorities(Context ctx) {
+        long pendingShipment = ctx.orders.stream()
+                .filter(o -> "pendingShipment".equals(o.getOrderStatus()))
+                .count();
+        long pendingAfterSales = ctx.afterSales.stream()
+                .filter(a -> "pending".equals(a.getStatus()))
+                .count();
+        long logisticsRisk = countLogisticsRisk(ctx);
+        Product lowestStock = ctx.products.stream()
+                .filter(p -> (p.getStock() == null ? 0 : p.getStock()) < LOW_STOCK_THRESHOLD)
+                .min(Comparator.comparingInt(p -> p.getStock() == null ? 0 : p.getStock()))
+                .orElse(null);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        rows.add(row("priority", 1, "item", "处理待发货订单",
+                "note", pendingShipment + " 单待发货，避免超时"));
+        rows.add(row("priority", 2, "item", "补充低库存商品",
+                "note", lowestStock == null ? "暂无紧急补货需求" : "优先补货：" + lowestStock.getName()));
+        rows.add(row("priority", 3, "item", "处理售后申请",
+                "note", pendingAfterSales + " 单待处理"));
+        rows.add(row("priority", 4, "item", "跟进物流风险",
+                "note", logisticsRisk + " 单需联系承运商"));
+        rows.add(row("priority", 5, "item", "复盘取消订单",
+                "note", "分析取消原因并优化配送与承诺"));
+        return result("明日重点", "明天最需要处理的 5 件事：",
+                List.of(col("priority", "优先级"), col("item", "事项"), col("note", "说明")),
+                rows, List.of("按优先级逐项处理，处理完一项勾销一项。"));
+    }
+
+    public Map<String, Object> activityPlan() {
+        return computeActivityPlan(loadContext());
+    }
+
+    Map<String, Object> computeActivityPlan(Context ctx) {
+        List<Order> weekOrders = salesOrders(ctx, 7);
+        Map<String, Integer> quantity = quantityByProduct(ctx, weekOrders);
+        Map<String, Product> productById = productById(ctx);
+        List<String> hotNames = quantity.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+                .limit(3)
+                .map(e -> productById.get(e.getKey()) == null
+                        ? e.getKey() : productById.get(e.getKey()).getName())
+                .toList();
+        List<String> slowNames = ctx.products.stream()
+                .filter(p -> quantity.getOrDefault(p.getId(), 0) == 0
+                        && (p.getStock() == null ? 0 : p.getStock()) >= LOW_STOCK_THRESHOLD)
+                .limit(3)
+                .map(Product::getName)
+                .toList();
+        long vipCount = ctx.customers.stream()
+                .filter(c -> "vip".equals(c.getMemberLevel()) || "gold".equals(c.getMemberLevel()))
+                .count();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        rows.add(row("plan", "热销组合礼盒",
+                "target", hotNames.isEmpty() ? "热销单品" : String.join("、", hotNames),
+                "content", "组合售价满 99 减 15"));
+        rows.add(row("plan", "滞销清仓",
+                "target", slowNames.isEmpty() ? "暂无滞销商品" : String.join("、", slowNames),
+                "content", "9 折限时 3 天清仓"));
+        rows.add(row("plan", "会员专享日",
+                "target", vipCount + " 位高价值会员",
+                "content", "会员日满 128 减 20"));
+        return result("活动策划", "基于热销、滞销与会员结构，为您推荐以下周末活动方案：",
+                List.of(col("plan", "活动"), col("target", "目标商品/人群"), col("content", "方案内容")),
+                rows, List.of("活动前备足热销商品库存，控制滞销商品促销力度，活动后复盘转化数据。"));
+    }
+
+    private static long countLogisticsRisk(Context ctx) {
+        return ctx.shippings.stream()
+                .filter(shipping -> isRiskyShipping(shipping, ctx))
+                .count();
+    }
+
     // ===== 通用辅助 =====
 
     private static Map<String, Object> result(String title, String summary,

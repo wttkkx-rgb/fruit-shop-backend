@@ -342,4 +342,38 @@ class AiAnalyticsServiceTest {
         assertEquals("O1", rows.get(0).get("orderNo"));
         assertTrue(String.valueOf(rows.get(0).get("risk")).contains("5 天"));
     }
+
+    @Test
+    void 经营日报汇总关键指标() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeDailyReport(sampleContext());
+
+        String summary = String.valueOf(result.get("summary"));
+        assertTrue(summary.contains("90.00"), summary);
+        assertTrue(summary.contains("2 单"), summary);
+        assertTrue(summary.contains("2 件"), summary);
+        assertTrue(summary.contains("1 单"), summary);
+    }
+
+    @Test
+    void 明日重点输出五项待办() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeTomorrowPriorities(logisticsContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(5, rows.size());
+        assertEquals(1, rows.get(0).get("priority"));
+        assertTrue(String.valueOf(rows.get(0).get("note")).contains("1 单"));
+    }
+
+    @Test
+    void 活动策划组合热销滞销与会员() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeActivityPlan(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(3, rows.size());
+        assertTrue(String.valueOf(rows.get(0).get("target")).contains("红富士苹果"));
+        assertTrue(String.valueOf(rows.get(1).get("target")).contains("海南芒果"));
+    }
 }
