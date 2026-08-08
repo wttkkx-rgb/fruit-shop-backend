@@ -7,7 +7,6 @@ import com.itwangkai.mapper.AiPromptMapper;
 import com.itwangkai.mapper.AiSessionMapper;
 import com.itwangkai.mapper.OrderMapper;
 import com.itwangkai.mapper.ProductMapper;
-import com.itwangkai.pojo.AfterSales;
 import com.itwangkai.pojo.AiMessage;
 import com.itwangkai.pojo.AiPrompt;
 import com.itwangkai.pojo.AiSession;
@@ -25,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 public class AiAssistantService {
@@ -37,6 +37,9 @@ public class AiAssistantService {
 
     @Autowired
     private AiSessionMapper aiSessionMapper;
+
+    @Autowired
+    private AiAnalyticsService aiAnalyticsService;
 
     @Autowired
     private AiMessageMapper aiMessageMapper;
@@ -257,74 +260,76 @@ public class AiAssistantService {
     }
 
     private String generateReply(String content) {
-        List<Order> orders = orderMapper.list(MerchantContext.MERCHANT_ID);
-        List<Product> products = productMapper.list(MerchantContext.MERCHANT_ID);
-        List<AfterSales> afterSales = afterSalesMapper.list(MerchantContext.MERCHANT_ID);
+        AiTopic topic = AiTopic.classify(content);
+        Map<String, Object> result = switch (topic) {
+            case TODAY_OVERVIEW -> aiAnalyticsService.todayOverview();
+            case HOT_PRODUCTS -> aiAnalyticsService.hotProducts();
+            case INVENTORY_RISK -> aiAnalyticsService.inventoryRisk();
+            case ORDER_PRIORITY -> aiAnalyticsService.orderPriority();
+            case CUSTOMER_REPURCHASE -> aiAnalyticsService.customerRepurchase();
+            case AFTER_SALES_REVIEW -> aiAnalyticsService.afterSalesReview();
+            case MARGIN_OPPORTUNITY -> aiAnalyticsService.marginOpportunity();
+            case SLOW_MOVING -> aiAnalyticsService.slowMoving();
+            case REPLENISHMENT_PLAN -> aiAnalyticsService.replenishmentPlan();
+            case MEMBER_OPERATION -> aiAnalyticsService.memberOperation();
+            case REGION_ANALYSIS -> aiAnalyticsService.regionAnalysis();
+            case CATEGORY_TREND -> aiAnalyticsService.categoryTrend();
+            case CANCELLED_ORDERS -> aiAnalyticsService.cancelledOrders();
+            case LOGISTICS_RISK -> aiAnalyticsService.logisticsRisk();
+            case PRICING_ADVICE -> aiAnalyticsService.pricingAdvice();
+            case ACTIVITY_PLAN -> aiAnalyticsService.activityPlan();
+            case CUSTOMER_CHURN -> aiAnalyticsService.customerChurn();
+            case PURCHASE_ADVICE -> aiAnalyticsService.purchaseAdvice();
+            case DAILY_REPORT -> aiAnalyticsService.dailyReport();
+            case TOMORROW_PRIORITIES -> aiAnalyticsService.tomorrowPriorities();
+            default -> aiAnalyticsService.todayOverview();
+        };
+        String reply = formatReply(result);
+        if (topic == AiTopic.UNKNOWN) {
+            reply += "\n\n您可以点击左侧推荐问题，或直接询问：库存、热销、售后、会员、物流、日报等。";
+        }
+        return reply;
+    }
 
-        String text = content.toLowerCase(Locale.ROOT);
-
-        if (text.contains("库存") || text.contains("补货") || text.contains("缺货")) {
-            List<Product> lowStock = products.stream()
-                    .filter(product -> (product.getStock() == null ? 0 : product.getStock()) < 10)
-                    .sorted((first, second) -> Integer.compare(
-                            first.getStock() == null ? 0 : first.getStock(),
-                            second.getStock() == null ? 0 : second.getStock()))
-                    .limit(3)
-                    .toList();
-
-            if (lowStock.isEmpty()) {
-                return "当前库存情况整体正常，暂无需要紧急补货的商品。";
+    /** 将分析引擎的结构化结果格式化为 Markdown 文本。 */
+    static String formatReply(Map<String, Object> result) {
+        StringBuilder reply = new StringBuilder();
+        Object title = result.get("title");
+        Object summary = result.get("summary");
+        if (title != null && !String.valueOf(title).isBlank()) {
+            reply.append("**").append(title).append("**\n\n");
+        }
+        if (summary != null && !String.valueOf(summary).isBlank()) {
+            reply.append(summary).append("\n\n");
+        }
+        @SuppressWarnings("unchecked")
+        List<Map<String, String>> columns = (List<Map<String, String>>) result.get("columns");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        if (columns != null && !columns.isEmpty() && rows != null && !rows.isEmpty()) {
+            reply.append("| ");
+            reply.append(columns.stream().map(c -> c.get("label")).collect(Collectors.joining(" | ")));
+            reply.append(" |\n| ");
+            reply.append(columns.stream().map(c -> "---").collect(Collectors.joining(" | ")));
+            reply.append(" |\n");
+            for (Map<String, Object> row : rows) {
+                reply.append("| ");
+                reply.append(columns.stream()
+                        .map(c -> String.valueOf(
+                                row.get(c.get("key")) == null ? "" : row.get(c.get("key"))))
+                        .collect(Collectors.joining(" | ")));
+                reply.append(" |\n");
             }
-
-            StringBuilder reply = new StringBuilder("当前库存偏低或售罄的商品有：");
-
-            for (Product product : lowStock) {
-                reply.append(product.getName())
-                        .append("（剩余 ")
-                        .append(product.getStock())
-                        .append("），");
+            reply.append("\n");
+        }
+        @SuppressWarnings("unchecked")
+        List<String> advice = (List<String>) result.get("advice");
+        if (advice != null && !advice.isEmpty()) {
+            reply.append("建议：\n");
+            for (String item : advice) {
+                reply.append("- ").append(item).append("\n");
             }
-
-            reply.append("建议结合近七天销量安排优先补货。");
-
-            return reply.toString();
         }
-
-        if (text.contains("销售") || text.contains("营业额") || text.contains("订单")) {
-            long totalOrders = orders.size();
-            long pendingShipment = orders.stream()
-                    .filter(order -> "pendingShipment".equals(order.getOrderStatus()))
-                    .count();
-
-            return "近一段时间共成交 "
-                    + totalOrders + " 单，其中待发货 " + pendingShipment
-                    + " 单。整体订单稳定，建议优先处理待发货订单，并关注高客单价商品表现。";
-        }
-
-        if (text.contains("售后") || text.contains("退款")) {
-            long pendingAfterSales = afterSales.stream()
-                    .filter(item -> "pending".equals(item.getStatus()))
-                    .count();
-
-            return "当前共有售后申请 " + afterSales.size()
-                    + " 单，其中待处理 " + pendingAfterSales
-                    + " 单。建议加强缓冲包装并优化物流承运商，降低运输磕碰和配送超时带来的售后。";
-        }
-
-        if (text.contains("客户") || text.contains("会员") || text.contains("复购")) {
-            return "可按会员等级、偏好品类和最近下单时间分层触达客户，向高价值客户推荐精品水果与组合礼盒。";
-        }
-
-        long lowStockCount = products.stream()
-                .filter(product -> (product.getStock() == null ? 0 : product.getStock()) < 10)
-                .count();
-
-        long pendingShipment = orders.stream()
-                .filter(order -> "pendingShipment".equals(order.getOrderStatus()))
-                .count();
-
-        return "今日整体经营情况良好。当前需要注意：低库存商品 "
-                + lowStockCount + " 件，待发货订单 " + pendingShipment
-                + " 单，建议优先处理发货和补货事项。";
+        return reply.toString().trim();
     }
 }
