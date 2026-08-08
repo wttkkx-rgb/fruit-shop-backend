@@ -440,6 +440,188 @@ public class AiAnalyticsService {
                 rows, advice);
     }
 
+    public Map<String, Object> customerRepurchase() {
+        return computeCustomerRepurchase(loadContext());
+    }
+
+    Map<String, Object> computeCustomerRepurchase(Context ctx) {
+        Map<String, Customer> customerById = customerById(ctx);
+        Map<String, List<String>> preferredCategories = new HashMap<>();
+        for (CustomerPreference preference : ctx.preferences) {
+            preferredCategories.computeIfAbsent(preference.getCustomerId(), k -> new ArrayList<>())
+                    .add(preference.getCategory());
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Object>> entry : ctx.customerAggregates.entrySet()) {
+            Object countValue = entry.getValue().get("orderCount");
+            int orderCount = countValue instanceof Number ? ((Number) countValue).intValue() : 0;
+            if (orderCount < 2) {
+                continue;
+            }
+            Object spentValue = entry.getValue().get("totalSpent");
+            BigDecimal totalSpent = spentValue instanceof Number
+                    ? new BigDecimal(spentValue.toString()) : BigDecimal.ZERO;
+            Object lastValue = entry.getValue().get("lastOrderAt");
+            String lastOrder = lastValue == null ? "-" : String.valueOf(lastValue);
+            Customer customer = customerById.get(entry.getKey());
+            String name = customer == null || customer.getName() == null
+                    ? entry.getKey() : customer.getName();
+            String city = customer == null || customer.getCity() == null ? "-" : customer.getCity();
+            String categories = String.join("、",
+                    preferredCategories.getOrDefault(entry.getKey(), List.of()));
+            rows.add(row("name", name, "city", city, "orders", orderCount,
+                    "spent", totalSpent.setScale(2, RoundingMode.HALF_UP),
+                    "lastOrder", lastOrder, "categories", categories.isEmpty() ? "-" : categories));
+        }
+        rows.sort(Comparator.comparing(
+                (Map<String, Object> m) -> (BigDecimal) m.get("spent")).reversed());
+        rows = rows.stream().limit(5).toList();
+        String summary = rows.isEmpty()
+                ? "暂无复购 2 次以上的高价值客户。"
+                : "找到 " + rows.size() + " 位高价值复购客户，建议重点维护：";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("对复购客户按其偏好品类推送新品与组合礼盒，并发放专属优惠券。");
+        return result("客户复购", summary,
+                List.of(col("name", "客户"), col("city", "城市"), col("orders", "下单次数"),
+                        col("spent", "累计消费(元)"), col("lastOrder", "最近下单"),
+                        col("categories", "偏好品类")),
+                rows, advice);
+    }
+
+    public Map<String, Object> memberOperation() {
+        return computeMemberOperation(loadContext());
+    }
+
+    Map<String, Object> computeMemberOperation(Context ctx) {
+        Map<String, List<Customer>> byLevel = ctx.customers.stream().collect(Collectors.groupingBy(
+                customer -> customer.getMemberLevel() == null ? "normal" : customer.getMemberLevel()));
+        List<String> levelOrder = List.of("vip", "gold", "silver", "normal");
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (String level : levelOrder) {
+            List<Customer> customers = byLevel.getOrDefault(level, List.of());
+            BigDecimal totalSpent = BigDecimal.ZERO;
+            int orderCount = 0;
+            for (Customer customer : customers) {
+                Map<String, Object> aggregate = ctx.customerAggregates.get(customer.getId());
+                if (aggregate == null) {
+                    continue;
+                }
+                Object spent = aggregate.get("totalSpent");
+                Object count = aggregate.get("orderCount");
+                if (spent instanceof Number) {
+                    totalSpent = totalSpent.add(new BigDecimal(spent.toString()));
+                }
+                if (count instanceof Number) {
+                    orderCount += ((Number) count).intValue();
+                }
+            }
+            BigDecimal avg = customers.isEmpty() ? BigDecimal.ZERO
+                    : totalSpent.divide(BigDecimal.valueOf(customers.size()), 2, RoundingMode.HALF_UP);
+            rows.add(row("level", levelLabel(level), "customers", customers.size(),
+                    "orders", orderCount, "spent", totalSpent.setScale(2, RoundingMode.HALF_UP),
+                    "avg", avg.setScale(2, RoundingMode.HALF_UP)));
+        }
+        String summary = "当前会员分布：VIP " + byLevel.getOrDefault("vip", List.of()).size()
+                + " 人、黄金 " + byLevel.getOrDefault("gold", List.of()).size()
+                + " 人、白银 " + byLevel.getOrDefault("silver", List.of()).size()
+                + " 人、普通 " + byLevel.getOrDefault("normal", List.of()).size() + " 人。";
+        return result("会员运营", summary,
+                List.of(col("level", "等级"), col("customers", "人数"), col("orders", "订单数"),
+                        col("spent", "累计消费(元)"), col("avg", "人均消费(元)")),
+                rows, List.of(
+                        "VIP 客户：提供专属客服与新品优先试吃。",
+                        "黄金/白银会员：推送满减券与组合礼盒促进升级。",
+                        "普通客户：通过热销单品体验价引导注册与复购。"));
+    }
+
+    public Map<String, Object> regionAnalysis() {
+        return computeRegionAnalysis(loadContext());
+    }
+
+    Map<String, Object> computeRegionAnalysis(Context ctx) {
+        Map<String, List<Customer>> byCity = ctx.customers.stream().collect(Collectors.groupingBy(
+                customer -> customer.getCity() == null || customer.getCity().isBlank()
+                        ? "未知" : customer.getCity()));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map.Entry<String, List<Customer>> entry : byCity.entrySet()) {
+            int orderCount = 0;
+            BigDecimal totalSpent = BigDecimal.ZERO;
+            for (Customer customer : entry.getValue()) {
+                Map<String, Object> aggregate = ctx.customerAggregates.get(customer.getId());
+                if (aggregate == null) {
+                    continue;
+                }
+                Object count = aggregate.get("orderCount");
+                Object spent = aggregate.get("totalSpent");
+                if (count instanceof Number) {
+                    orderCount += ((Number) count).intValue();
+                }
+                if (spent instanceof Number) {
+                    totalSpent = totalSpent.add(new BigDecimal(spent.toString()));
+                }
+            }
+            rows.add(row("city", entry.getKey(), "customers", entry.getValue().size(),
+                    "orders", orderCount, "spent", totalSpent.setScale(2, RoundingMode.HALF_UP)));
+        }
+        rows.sort(Comparator.comparing(
+                (Map<String, Object> m) -> (BigDecimal) m.get("spent")).reversed());
+        rows = rows.stream().limit(6).toList();
+        String summary = rows.isEmpty() ? "暂无客户区域数据。" : "客户主要集中在以下城市：";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("消费最高的城市可加大推广投放；不同城市偏好差异可通过品类趋势进一步确认。");
+        return result("区域分析", summary,
+                List.of(col("city", "城市"), col("customers", "客户数"),
+                        col("orders", "订单数"), col("spent", "消费金额(元)")),
+                rows, advice);
+    }
+
+    public Map<String, Object> customerChurn() {
+        return computeCustomerChurn(loadContext());
+    }
+
+    Map<String, Object> computeCustomerChurn(Context ctx) {
+        LocalDateTime cutoff = LocalDateTime.now().minusDays(30);
+        Map<String, Customer> customerById = customerById(ctx);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Object>> entry : ctx.customerAggregates.entrySet()) {
+            Object lastValue = entry.getValue().get("lastOrderAt");
+            if (!(lastValue instanceof LocalDateTime lastOrderAt) || !lastOrderAt.isBefore(cutoff)) {
+                continue;
+            }
+            Customer customer = customerById.get(entry.getKey());
+            String name = customer == null || customer.getName() == null
+                    ? entry.getKey() : customer.getName();
+            String city = customer == null || customer.getCity() == null ? "-" : customer.getCity();
+            String level = customer == null ? "normal" : customer.getMemberLevel();
+            rows.add(row("name", name, "city", city, "level", levelLabel(level),
+                    "lastOrder", lastOrderAt.toLocalDate().toString()));
+        }
+        rows.sort(Comparator.comparing(
+                (Map<String, Object> m) -> String.valueOf(m.get("lastOrder"))));
+        rows = rows.stream().limit(6).toList();
+        String summary = rows.isEmpty()
+                ? "近 30 天未发现流失客户。"
+                : "发现 " + rows.size() + " 位超过 30 天未下单的客户：";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("向流失客户推送专属优惠券与当季热销水果，并电话回访了解原因。");
+        return result("客户流失", summary,
+                List.of(col("name", "客户"), col("city", "城市"), col("level", "等级"),
+                        col("lastOrder", "最近下单")),
+                rows, advice);
+    }
+
+    private static String levelLabel(String level) {
+        return switch (level) {
+            case "vip" -> "VIP 客户";
+            case "gold" -> "黄金会员";
+            case "silver" -> "白银会员";
+            default -> "普通客户";
+        };
+    }
+
     // ===== 通用辅助 =====
 
     private static Map<String, Object> result(String title, String summary,

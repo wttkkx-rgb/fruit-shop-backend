@@ -206,4 +206,48 @@ class AiAnalyticsServiceTest {
         assertEquals("云南蓝莓", rows.get(0).get("name"));
         assertEquals(4, rows.get(0).get("suggest"));
     }
+
+    @Test
+    void 客户复购按累计消费排序() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeCustomerRepurchase(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(2, rows.size());
+        assertEquals("客户C", rows.get(0).get("name"));
+        assertEquals(3, rows.get(0).get("orders"));
+    }
+
+    @Test
+    void 会员运营按等级分层统计() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeMemberOperation(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(4, rows.size());
+        Map<String, Object> vip = rows.get(0);
+        assertEquals("VIP 客户", vip.get("level"));
+        assertEquals(1, vip.get("customers"));
+        assertEquals("80.00", String.valueOf(vip.get("spent")));
+    }
+
+    @Test
+    void 区域分析按消费金额排序() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeRegionAnalysis(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(3, rows.size());
+        assertEquals("广州", rows.get(0).get("city"));
+    }
+
+    @Test
+    void 客户流失识别三十天未下单客户() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeCustomerChurn(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("客户C", rows.get(0).get("name"));
+    }
 }
