@@ -1537,7 +1537,7 @@ Expected: 编译错误 `cannot find symbol: method computeOrderPriority` 等。
         List<String> advice = rows.isEmpty()
                 ? List.of()
                 : List.of("取消订单主要集中在品类："
-                        + rows.stream().map(r -> r.get("category")).collect(Collectors.joining("、"))
+                        + rows.stream().map(r -> String.valueOf(r.get("category"))).collect(Collectors.joining("、"))
                         + "，建议优化配送时效与库存承诺。");
         return result("取消订单", summary,
                 List.of(col("category", "品类"), col("quantity", "取消件数")),

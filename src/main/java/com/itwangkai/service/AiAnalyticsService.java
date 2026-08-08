@@ -622,6 +622,204 @@ public class AiAnalyticsService {
         };
     }
 
+    public Map<String, Object> orderPriority() {
+        return computeOrderPriority(loadContext());
+    }
+
+    Map<String, Object> computeOrderPriority(Context ctx) {
+        List<String> statuses = List.of("pendingShipment", "afterSale", "pendingPayment",
+                "shipped", "completed", "cancelled");
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (String status : statuses) {
+            long count = ctx.orders.stream()
+                    .filter(o -> status.equals(o.getOrderStatus()))
+                    .count();
+            rows.add(row("status", orderStatusLabel(status), "count", count));
+        }
+        long pendingShipment = (long) rows.get(0).get("count");
+        long afterSale = (long) rows.get(1).get("count");
+        long pendingPayment = (long) rows.get(2).get("count");
+        String summary = "当前待发货 " + pendingShipment + " 单、售后处理中 " + afterSale
+                + " 单、待付款 " + pendingPayment + " 单。";
+        return result("订单分析", summary,
+                List.of(col("status", "状态"), col("count", "数量(单)")),
+                rows, List.of(
+                        "第一优先级：待发货订单，避免超时发货。",
+                        "第二优先级：售后处理中订单，避免投诉升级。",
+                        "第三优先级：待付款订单，可发送催付提醒。"));
+    }
+
+    public Map<String, Object> afterSalesReview() {
+        return computeAfterSalesReview(loadContext());
+    }
+
+    Map<String, Object> computeAfterSalesReview(Context ctx) {
+        long pending = ctx.afterSales.stream()
+                .filter(a -> "pending".equals(a.getStatus()))
+                .count();
+        long total = ctx.afterSales.size();
+        Map<String, Long> byType = ctx.afterSales.stream()
+                .collect(Collectors.groupingBy(AfterSales::getAfterSalesType, Collectors.counting()));
+        List<String> types = List.of("refundOnly", "returnRefund", "replacement");
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (String type : types) {
+            long count = byType.getOrDefault(type, 0L);
+            if (count == 0) {
+                continue;
+            }
+            String share = total == 0 ? "0%" : Math.round(count * 100.0 / total) + "%";
+            rows.add(row("type", afterSalesTypeLabel(type), "count", count, "share", share));
+        }
+        Map<String, Long> byReason = ctx.afterSales.stream()
+                .filter(a -> a.getReason() != null && !a.getReason().isBlank())
+                .collect(Collectors.groupingBy(AfterSales::getReason, Collectors.counting()));
+        List<String> topReasons = byReason.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(3)
+                .map(Map.Entry::getKey)
+                .toList();
+        String summary = "当前共有售后申请 " + total + " 单，其中待处理 " + pending + " 单。";
+        List<String> advice = new ArrayList<>();
+        if (pending > 0) {
+            advice.add("请优先处理待处理售后，避免客户投诉升级。");
+        }
+        if (!topReasons.isEmpty()) {
+            advice.add("常见售后原因：" + String.join("、", topReasons)
+                    + "。建议加强包装与品控，降低售后率。");
+        }
+        if (advice.isEmpty()) {
+            advice.add("售后情况正常，继续保持品控。");
+        }
+        return result("售后复盘", summary,
+                List.of(col("type", "售后类型"), col("count", "单数"), col("share", "占比")),
+                rows, advice);
+    }
+
+    public Map<String, Object> cancelledOrders() {
+        return computeCancelledOrders(loadContext());
+    }
+
+    Map<String, Object> computeCancelledOrders(Context ctx) {
+        List<Order> cancelled = ctx.orders.stream()
+                .filter(o -> "cancelled".equals(o.getOrderStatus()))
+                .toList();
+        BigDecimal totalAmount = cancelled.stream()
+                .map(o -> o.getTotalAmount() == null ? BigDecimal.ZERO : o.getTotalAmount())
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal avgAmount = cancelled.isEmpty() ? BigDecimal.ZERO
+                : totalAmount.divide(BigDecimal.valueOf(cancelled.size()), 2, RoundingMode.HALF_UP);
+        Map<String, Product> productById = productById(ctx);
+        Set<String> cancelledIds = cancelled.stream().map(Order::getId).collect(Collectors.toSet());
+        Map<String, Integer> categoryQuantity = new HashMap<>();
+        for (OrderProduct op : ctx.orderProducts) {
+            if (!cancelledIds.contains(op.getOrderId())) {
+                continue;
+            }
+            Product product = productById.get(op.getProductId());
+            String category = product == null || product.getCategory() == null
+                    ? "未分类" : product.getCategory();
+            categoryQuantity.merge(category,
+                    op.getQuantity() == null ? 0 : op.getQuantity(), Integer::sum);
+        }
+        List<Map<String, Object>> rows = categoryQuantity.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+                .limit(5)
+                .map(e -> row("category", e.getKey(), "quantity", e.getValue()))
+                .toList();
+        String summary = cancelled.isEmpty()
+                ? "暂无取消订单。"
+                : "共取消 " + cancelled.size() + " 单，取消金额合计 " + money(totalAmount)
+                        + " 元，平均每单 " + money(avgAmount) + " 元。";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("取消订单主要集中在品类："
+                        + rows.stream().map(r -> String.valueOf(r.get("category"))).collect(Collectors.joining("、"))
+                        + "，建议优化配送时效与库存承诺。");
+        return result("取消订单", summary,
+                List.of(col("category", "品类"), col("quantity", "取消件数")),
+                rows, advice);
+    }
+
+    public Map<String, Object> logisticsRisk() {
+        return computeLogisticsRisk(loadContext());
+    }
+
+    Map<String, Object> computeLogisticsRisk(Context ctx) {
+        Map<String, Order> orderById = ctx.orders.stream()
+                .collect(Collectors.toMap(Order::getId, o -> o));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Shipping shipping : ctx.shippings) {
+            if (!isRiskyShipping(shipping, ctx)) {
+                continue;
+            }
+            List<LogisticsTimeline> events = ctx.logistics.stream()
+                    .filter(l -> shipping.getId().equals(l.getShippingId()))
+                    .toList();
+            LocalDateTime lastEvent = events.stream()
+                    .map(LogisticsTimeline::getEventTime)
+                    .filter(Objects::nonNull)
+                    .max(LocalDateTime::compareTo)
+                    .orElse(shipping.getShippedAt());
+            boolean stale = lastEvent.isBefore(LocalDateTime.now().minusDays(3));
+            Order order = orderById.get(shipping.getOrderId());
+            rows.add(row("orderNo", order == null ? shipping.getOrderId() : order.getOrderNo(),
+                    "company", shipping.getShippingCompany() == null ? "-" : shipping.getShippingCompany(),
+                    "shippedAt", shipping.getShippedAt().toLocalDate().toString(),
+                    "risk", stale ? "超过 3 天无物流更新" : "发货超过 5 天未签收"));
+        }
+        String summary = rows.isEmpty() ? "暂无物流风险订单。"
+                : "发现 " + rows.size() + " 单存在物流风险：";
+        List<String> advice = rows.isEmpty()
+                ? List.of()
+                : List.of("请联系承运商核实上述订单运输状态，并及时同步客户预计送达时间。");
+        return result("物流风险", summary,
+                List.of(col("orderNo", "订单号"), col("company", "物流公司"),
+                        col("shippedAt", "发货日期"), col("risk", "风险描述")),
+                rows, advice);
+    }
+
+    private static boolean isRiskyShipping(Shipping shipping, Context ctx) {
+        if (shipping.getShippedAt() == null) {
+            return false;
+        }
+        List<LogisticsTimeline> events = ctx.logistics.stream()
+                .filter(l -> shipping.getId().equals(l.getShippingId()))
+                .toList();
+        boolean delivered = events.stream().anyMatch(l -> l.getTitle() != null
+                && (l.getTitle().contains("签收") || l.getTitle().contains("完成")));
+        if (delivered) {
+            return false;
+        }
+        LocalDateTime lastEvent = events.stream()
+                .map(LogisticsTimeline::getEventTime)
+                .filter(Objects::nonNull)
+                .max(LocalDateTime::compareTo)
+                .orElse(shipping.getShippedAt());
+        return lastEvent.isBefore(LocalDateTime.now().minusDays(3))
+                || shipping.getShippedAt().isBefore(LocalDateTime.now().minusDays(5));
+    }
+
+    private static String orderStatusLabel(String status) {
+        return switch (status) {
+            case "pendingShipment" -> "待发货";
+            case "afterSale" -> "售后处理中";
+            case "pendingPayment" -> "待付款";
+            case "shipped" -> "已发货";
+            case "completed" -> "已完成";
+            case "cancelled" -> "已取消";
+            default -> status;
+        };
+    }
+
+    private static String afterSalesTypeLabel(String type) {
+        return switch (type) {
+            case "refundOnly" -> "仅退款";
+            case "returnRefund" -> "退货退款";
+            case "replacement" -> "换货补发";
+            default -> type;
+        };
+    }
+
     // ===== 通用辅助 =====
 
     private static Map<String, Object> result(String title, String summary,

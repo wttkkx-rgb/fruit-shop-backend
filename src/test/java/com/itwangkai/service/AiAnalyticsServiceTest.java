@@ -1,9 +1,12 @@
 package com.itwangkai.service;
 
+import com.itwangkai.pojo.AfterSales;
 import com.itwangkai.pojo.Customer;
+import com.itwangkai.pojo.LogisticsTimeline;
 import com.itwangkai.pojo.Order;
 import com.itwangkai.pojo.OrderProduct;
 import com.itwangkai.pojo.Product;
+import com.itwangkai.pojo.Shipping;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -87,6 +90,49 @@ class AiAnalyticsServiceTest {
         ctx.afterSales = List.of();
         ctx.shippings = List.of();
         ctx.logistics = List.of();
+        return ctx;
+    }
+
+    private static AiAnalyticsService.Context afterSalesContext() {
+        AiAnalyticsService.Context ctx = sampleContext();
+        AfterSales refund = new AfterSales();
+        refund.setId("A1");
+        refund.setAfterSalesType("refundOnly");
+        refund.setReason("水果破损");
+        refund.setStatus("pending");
+        AfterSales replacement = new AfterSales();
+        replacement.setId("A2");
+        replacement.setAfterSalesType("replacement");
+        replacement.setReason("错发漏发");
+        replacement.setStatus("completed");
+        ctx.afterSales = List.of(refund, replacement);
+        return ctx;
+    }
+
+    private static AiAnalyticsService.Context logisticsContext() {
+        AiAnalyticsService.Context ctx = sampleContext();
+        Shipping stale = new Shipping();
+        stale.setId("S1");
+        stale.setOrderId("O1");
+        stale.setShippingCompany("顺丰速运");
+        stale.setShippedAt(LocalDateTime.now().minusDays(6));
+        Shipping fine = new Shipping();
+        fine.setId("S2");
+        fine.setOrderId("O2");
+        fine.setShippingCompany("中通快递");
+        fine.setShippedAt(LocalDateTime.now().minusHours(5));
+        LogisticsTimeline inTransit = new LogisticsTimeline();
+        inTransit.setId("L1");
+        inTransit.setShippingId("S1");
+        inTransit.setTitle("运输中");
+        inTransit.setEventTime(LocalDateTime.now().minusDays(2));
+        LogisticsTimeline delivered = new LogisticsTimeline();
+        delivered.setId("L2");
+        delivered.setShippingId("S2");
+        delivered.setTitle("已签收");
+        delivered.setEventTime(LocalDateTime.now().minusHours(1));
+        ctx.shippings = List.of(stale, fine);
+        ctx.logistics = List.of(inTransit, delivered);
         return ctx;
     }
 
@@ -249,5 +295,51 @@ class AiAnalyticsServiceTest {
         List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
         assertEquals(1, rows.size());
         assertEquals("客户C", rows.get(0).get("name"));
+    }
+
+    @Test
+    void 订单分析统计各状态数量() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeOrderPriority(sampleContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(6, rows.size());
+        assertTrue(String.valueOf(result.get("summary")).contains("待发货 1 单"));
+        assertTrue(String.valueOf(result.get("summary")).contains("售后处理中 0 单"));
+    }
+
+    @Test
+    void 售后复盘按类型聚合() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeAfterSalesReview(afterSalesContext());
+
+        assertTrue(String.valueOf(result.get("summary")).contains("2 单"));
+        assertTrue(String.valueOf(result.get("summary")).contains("待处理 1 单"));
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(2, rows.size());
+        assertTrue(String.valueOf(result.get("advice")).contains("水果破损"));
+    }
+
+    @Test
+    void 取消订单统计金额与品类() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeCancelledOrders(sampleContext());
+
+        assertTrue(String.valueOf(result.get("summary")).contains("1 单"));
+        assertTrue(String.valueOf(result.get("summary")).contains("20.00"));
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("苹果", rows.get(0).get("category"));
+    }
+
+    @Test
+    void 物流风险识别发货超时未签收() {
+        AiAnalyticsService service = new AiAnalyticsService();
+        Map<String, Object> result = service.computeLogisticsRisk(logisticsContext());
+
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+        assertEquals(1, rows.size());
+        assertEquals("O1", rows.get(0).get("orderNo"));
+        assertTrue(String.valueOf(rows.get(0).get("risk")).contains("5 天"));
     }
 }
