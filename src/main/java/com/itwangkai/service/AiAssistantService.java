@@ -1,11 +1,13 @@
 package com.itwangkai.service;
 
 import com.itwangkai.common.MerchantContext;
+import com.itwangkai.mapper.AiActionProposalMapper;
 import com.itwangkai.mapper.AiMessageMapper;
 import com.itwangkai.mapper.AiPromptMapper;
 import com.itwangkai.mapper.AiSessionMapper;
 import com.itwangkai.mapper.OrderMapper;
 import com.itwangkai.mapper.ProductMapper;
+import com.itwangkai.pojo.AiActionProposal;
 import com.itwangkai.pojo.AiMessage;
 import com.itwangkai.pojo.AiPrompt;
 import com.itwangkai.pojo.AiSession;
@@ -38,6 +40,23 @@ public class AiAssistantService {
 
     @Autowired
     private AiAnalyticsService aiAnalyticsService;
+
+    @Autowired
+    private DeepSeekClient deepSeekClient;
+
+    @Autowired
+    private AiQueryService aiQueryService;
+
+    @Autowired
+    private AiActionProposalMapper aiActionProposalMapper;
+
+    @org.springframework.beans.factory.annotation.Value("${deepseek.api-key:}")
+    private String deepSeekApiKey;
+
+    @org.springframework.beans.factory.annotation.Value("${deepseek.model:deepseek-v4-flash}")
+    private String deepSeekModel;
+
+    private AiDeepSeekRouter deepSeekRouter;
 
     @Autowired
     private AiMessageMapper aiMessageMapper;
@@ -91,8 +110,30 @@ public class AiAssistantService {
     public List<AiMessage> activeMessages() {
         AiSession session = getOrCreateActiveSession();
 
-        return aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId());
+        return enrichProposals(aiMessageMapper.listBySessionId(
+                MerchantContext.MERCHANT_ID, session.getId()));
+    }
+
+    private AiDeepSeekRouter deepSeekRouter() {
+        if (deepSeekRouter == null) {
+            deepSeekRouter = new AiDeepSeekRouter(deepSeekClient, aiQueryService,
+                    aiActionProposalMapper, aiMessageMapper, deepSeekApiKey, deepSeekModel,
+                    content -> generateReply(content));
+        }
+        return deepSeekRouter;
+    }
+
+    private List<AiMessage> enrichProposals(List<AiMessage> messages) {
+        for (AiMessage message : messages) {
+            if (message.getActionProposalId() != null) {
+                AiActionProposal proposal = aiActionProposalMapper.getById(
+                        MerchantContext.MERCHANT_ID, message.getActionProposalId());
+                if (proposal != null) {
+                    message.setActionProposalStatus(proposal.getStatus());
+                }
+            }
+        }
+        return messages;
     }
 
     @Transactional
@@ -117,9 +158,9 @@ public class AiAssistantService {
     public List<AiSession> sessionList() {
         List<AiSession> sessions = aiSessionMapper.list(MerchantContext.MERCHANT_ID);
 
-        sessions.forEach(session -> session.setMessages(
+        sessions.forEach(session -> session.setMessages(enrichProposals(
                 aiMessageMapper.listBySessionId(
-                        MerchantContext.MERCHANT_ID, session.getId())));
+                        MerchantContext.MERCHANT_ID, session.getId()))));
 
         return sessions;
     }
@@ -131,8 +172,8 @@ public class AiAssistantService {
             return null;
         }
 
-        session.setMessages(aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId()));
+        session.setMessages(enrichProposals(aiMessageMapper.listBySessionId(
+                MerchantContext.MERCHANT_ID, session.getId())));
 
         return session;
     }
@@ -185,7 +226,9 @@ public class AiAssistantService {
             aiSessionMapper.updateTitle(session.getId(), title, now);
         }
 
-        String reply = generateReply(normalizedContent);
+        AiDeepSeekRouter.ReplyOutcome outcome =
+                deepSeekRouter().reply(normalizedContent, session.getId());
+        String reply = outcome.text();
 
         AiMessage assistantMessage = new AiMessage();
         assistantMessage.setId(IdUtils.next("MSG"));
@@ -193,6 +236,7 @@ public class AiAssistantService {
         assistantMessage.setSessionId(session.getId());
         assistantMessage.setRole("assistant");
         assistantMessage.setContent(reply);
+        assistantMessage.setActionProposalId(outcome.actionProposalId());
         assistantMessage.setCreatedAt(now.plusSeconds(2));
 
         aiMessageMapper.insert(assistantMessage);
@@ -209,6 +253,7 @@ public class AiAssistantService {
         LocalDateTime now = LocalDateTime.now();
 
         aiMessageMapper.deleteBySessionId(MerchantContext.MERCHANT_ID, session.getId());
+        aiActionProposalMapper.deleteBySession(MerchantContext.MERCHANT_ID, session.getId());
         aiSessionMapper.updateTitle(session.getId(), "新会话", now);
 
         insertWelcomeMessage(session.getId(), now);
@@ -220,6 +265,7 @@ public class AiAssistantService {
     @Transactional
     public List<AiSession> deleteSession(String id) {
         aiMessageMapper.deleteBySessionId(MerchantContext.MERCHANT_ID, id);
+        aiActionProposalMapper.deleteBySession(MerchantContext.MERCHANT_ID, id);
         aiSessionMapper.deleteById(MerchantContext.MERCHANT_ID, id);
 
         List<AiSession> remaining = sessionList();

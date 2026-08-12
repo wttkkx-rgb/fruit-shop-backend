@@ -50,8 +50,7 @@ public class DeepSeekClient {
     public DeepSeekClient(
             @Value("${deepseek.base-url:https://api.deepseek.com}") String baseUrl,
             @Value("${deepseek.api-key:}") String apiKey,
-            @Value("${deepseek.timeout-seconds:60}") int timeoutSeconds,
-            RestClient.Builder restClientBuilder) {
+            @Value("${deepseek.timeout-seconds:60}") int timeoutSeconds) {
         if (apiKey == null || apiKey.isBlank()) {
             this.restClient = null;
             return;
@@ -59,7 +58,7 @@ public class DeepSeekClient {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(10));
         factory.setReadTimeout(Duration.ofSeconds(timeoutSeconds));
-        this.restClient = (restClientBuilder == null ? RestClient.builder() : restClientBuilder)
+        this.restClient = RestClient.builder()
                 .baseUrl(baseUrl)
                 .defaultHeader("Authorization", "Bearer " + apiKey)
                 .requestFactory(factory)

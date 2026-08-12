@@ -11,7 +11,7 @@ class DeepSeekClientTest {
     @Test
     void 未配置Key时chat抛出DeepSeek异常() {
         DeepSeekClient client = new DeepSeekClient(
-                "https://api.deepseek.com", "", 60, null);
+                "https://api.deepseek.com", "", 60);
 
         DeepSeekException ex = assertThrows(DeepSeekException.class,
                 () -> client.chat(java.util.List.of(), java.util.List.of(), "deepseek-v4-flash", 100));
