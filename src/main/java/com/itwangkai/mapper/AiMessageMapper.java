@@ -17,8 +17,9 @@ public interface AiMessageMapper {
     List<AiMessage> listBySessionId(@Param("merchantId") String merchantId,
                                     @Param("sessionId") String sessionId);
 
-    @Insert("insert into ai_message (id, merchant_id, session_id, role, content, created_at) " +
-            "values (#{id}, #{merchantId}, #{sessionId}, #{role}, #{content}, #{createdAt})")
+    @Insert("insert into ai_message " +
+            "(id, merchant_id, session_id, role, content, action_proposal_id, created_at) " +
+            "values (#{id}, #{merchantId}, #{sessionId}, #{role}, #{content}, #{actionProposalId}, #{createdAt})")
     void insert(AiMessage message);
 
     @Delete("delete from ai_message where merchant_id = #{merchantId} " +
