@@ -243,8 +243,8 @@ public class AiAssistantService {
 
         aiSessionMapper.touch(session.getId(), assistantMessage.getCreatedAt());
 
-        return aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId());
+        return enrichProposals(aiMessageMapper.listBySessionId(
+                MerchantContext.MERCHANT_ID, session.getId()));
     }
 
     @Transactional
