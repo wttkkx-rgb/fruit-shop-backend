@@ -65,7 +65,7 @@ public class AiDeepSeekRouter {
         List<Map<String, Object>> messages = new ArrayList<>();
         messages.add(Map.of("role", "system", "content", AiTools.SYSTEM_PROMPT));
         List<AiMessage> history = aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, sessionId);
+                MerchantContext.merchantId(), sessionId);
         int start = Math.max(0, history.size() - HISTORY_LIMIT);
         for (int i = start; i < history.size(); i++) {
             AiMessage message = history.get(i);
@@ -132,7 +132,7 @@ public class AiDeepSeekRouter {
         LocalDateTime now = LocalDateTime.now();
         AiActionProposal proposal = new AiActionProposal();
         proposal.setId(IdUtils.next("ACTION"));
-        proposal.setMerchantId(MerchantContext.MERCHANT_ID);
+        proposal.setMerchantId(MerchantContext.merchantId());
         proposal.setSessionId(sessionId);
         proposal.setToolName(toolName);
         proposal.setArgsJson(toJson(args));

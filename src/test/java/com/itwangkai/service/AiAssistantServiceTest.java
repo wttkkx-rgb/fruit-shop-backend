@@ -1,13 +1,74 @@
 package com.itwangkai.service;
 
+import com.itwangkai.mapper.OrderMapper;
+import com.itwangkai.mapper.ProductMapper;
+import com.itwangkai.pojo.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 
+@ExtendWith(MockitoExtension.class)
 class AiAssistantServiceTest {
+
+    @Mock
+    private OrderMapper orderMapper;
+
+    @Mock
+    private ProductMapper productMapper;
+
+    @InjectMocks
+    private AiAssistantService aiAssistantService;
+
+    private static Order order(String id, LocalDateTime createdAt, String totalAmount) {
+        Order order = new Order();
+        order.setId(id);
+        order.setCreatedAt(createdAt);
+        order.setTotalAmount(new BigDecimal(totalAmount));
+        return order;
+    }
+
+    @Test
+    void overview今日无订单时今日销售额为0() {
+        LocalDateTime past = LocalDate.now().minusDays(2).atTime(10, 0);
+
+        when(orderMapper.list(anyString())).thenReturn(List.of(
+                order("O1", past, "233.00")));
+        when(productMapper.list(anyString())).thenReturn(List.of());
+
+        Map<String, Object> result = aiAssistantService.overview();
+
+        assertEquals(0, new BigDecimal(result.get("todaySales").toString()).intValue());
+        assertEquals(0L, ((Number) result.get("todayOrderCount")).longValue());
+    }
+
+    @Test
+    void overview今日销售额只统计当天订单() {
+        LocalDateTime now = LocalDateTime.now();
+
+        when(orderMapper.list(anyString())).thenReturn(List.of(
+                order("O1", now.minusHours(1), "100.00"),
+                order("O2", now.minusDays(4), "999.00")));
+        when(productMapper.list(anyString())).thenReturn(List.of());
+
+        Map<String, Object> result = aiAssistantService.overview();
+
+        assertEquals(0, new BigDecimal("100.00").compareTo(
+                new BigDecimal(result.get("todaySales").toString())));
+        assertEquals(1L, ((Number) result.get("todayOrderCount")).longValue());
+    }
 
     @Test
     void formatReply生成Markdown表格与建议() {

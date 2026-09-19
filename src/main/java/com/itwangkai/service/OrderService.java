@@ -8,13 +8,12 @@ import com.itwangkai.mapper.ShippingMapper;
 import com.itwangkai.pojo.Order;
 import com.itwangkai.pojo.OrderProduct;
 import com.itwangkai.pojo.Shipping;
-import com.itwangkai.utils.PageUtils;
+import com.itwangkai.utils.PageQuery;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -33,35 +32,44 @@ public class OrderService {
     @Autowired
     private LogisticsTimelineMapper logisticsTimelineMapper;
 
+    /**
+     * 订单分页。
+     *
+     * <p>筛选与统计全部下推到 SQL：原来先 {@code orderMapper.list()} 取全量再在
+     * 内存里 filter + subList，订单量上来后既是慢查询也是内存放大。
+     */
     public Map<String, Object> page(String keyword, String orderStatus,
                                     String paymentStatus, int page, int pageSize) {
-        List<Order> all = orderMapper.list(MerchantContext.MERCHANT_ID);
+        String merchantId = MerchantContext.merchantId();
+        String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
 
-        List<Order> filtered = all.stream()
-                .filter(order -> matchesKeyword(order, keyword))
-                .filter(order -> orderStatus == null || orderStatus.isBlank()
-                        || orderStatus.equals(order.getOrderStatus()))
-                .filter(order -> paymentStatus == null || paymentStatus.isBlank()
-                        || paymentStatus.equals(order.getPaymentStatus()))
-                .toList();
+        PageQuery query = PageQuery.of(page, pageSize);
 
-        List<Order> rows = PageUtils.page(filtered, page, pageSize).getRows();
+        List<Order> rows = orderMapper.listByFilter(
+                merchantId, normalizedKeyword, orderStatus, paymentStatus,
+                query.offset(), query.pageSize());
+
         fillProducts(rows);
 
         Map<String, Object> statistics = new HashMap<>();
-        statistics.put("totalCount", filtered.size());
-        statistics.put("pendingShipmentCount", countByStatus(filtered, "pendingShipment"));
-        statistics.put("shippedCount", countByStatus(filtered, "shipped"));
-        statistics.put("completedCount", countByStatus(filtered, "completed"));
+        long total = orderMapper.countByFilter(
+                merchantId, normalizedKeyword, orderStatus, paymentStatus);
+        statistics.put("totalCount", total);
+        statistics.put("pendingShipmentCount", orderMapper.countByFilterAndStatus(
+                merchantId, normalizedKeyword, "pendingShipment", paymentStatus));
+        statistics.put("shippedCount", orderMapper.countByFilterAndStatus(
+                merchantId, normalizedKeyword, "shipped", paymentStatus));
+        statistics.put("completedCount", orderMapper.countByFilterAndStatus(
+                merchantId, normalizedKeyword, "completed", paymentStatus));
 
         return Map.of(
                 "statistics", statistics,
-                "total", (long) filtered.size(),
+                "total", total,
                 "rows", rows);
     }
 
     public Order detail(String id) {
-        Order order = orderMapper.getById(MerchantContext.MERCHANT_ID, id);
+        Order order = orderMapper.getById(MerchantContext.merchantId(), id);
 
         if (order == null) {
             return null;
@@ -83,7 +91,7 @@ public class OrderService {
                 .toList();
 
         Map<String, List<OrderProduct>> productByOrder = orderProductMapper
-                .listByOrderIds(MerchantContext.MERCHANT_ID, orderIds)
+                .listByOrderIds(MerchantContext.merchantId(), orderIds)
                 .stream()
                 .collect(Collectors.groupingBy(OrderProduct::getOrderId));
 
@@ -93,7 +101,7 @@ public class OrderService {
 
     private void fillShipping(Order order) {
         Shipping shipping = shippingMapper.getByOrderId(
-                MerchantContext.MERCHANT_ID, order.getId());
+                MerchantContext.merchantId(), order.getId());
 
         if (shipping == null) {
             order.setLogisticsTimeline(List.of());
@@ -105,28 +113,6 @@ public class OrderService {
         order.setShippingRemark(shipping.getShippingRemark());
         order.setShippedAt(shipping.getShippedAt());
         order.setLogisticsTimeline(logisticsTimelineMapper.listByShippingId(
-                MerchantContext.MERCHANT_ID, shipping.getId()));
-    }
-
-    private boolean matchesKeyword(Order order, String keyword) {
-        if (keyword == null || keyword.isBlank()) {
-            return true;
-        }
-
-        String normalized = keyword.trim().toLowerCase(Locale.ROOT);
-
-        String orderNo = order.getOrderNo() == null ? "" : order.getOrderNo().toLowerCase(Locale.ROOT);
-        String customerName = order.getCustomerName() == null ? "" : order.getCustomerName().toLowerCase(Locale.ROOT);
-        String customerPhone = order.getCustomerPhone() == null ? "" : order.getCustomerPhone().toLowerCase(Locale.ROOT);
-
-        return orderNo.contains(normalized)
-                || customerName.contains(normalized)
-                || customerPhone.contains(normalized);
-    }
-
-    private long countByStatus(List<Order> orders, String status) {
-        return orders.stream()
-                .filter(order -> status.equals(order.getOrderStatus()))
-                .count();
+                MerchantContext.merchantId(), shipping.getId()));
     }
 }

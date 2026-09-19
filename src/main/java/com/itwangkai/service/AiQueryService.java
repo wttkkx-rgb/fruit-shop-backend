@@ -66,7 +66,7 @@ public class AiQueryService {
 
     private List<Map<String, Object>> inventory(Map<String, Object> args) {
         String keyword = str(args.get("keyword"));
-        return productMapper.list(MerchantContext.MERCHANT_ID).stream()
+        return productMapper.list(MerchantContext.merchantId()).stream()
                 .filter(p -> keyword == null || p.getName().toLowerCase().contains(keyword.toLowerCase()))
                 .sorted((a, b) -> Integer.compare(stock(a), stock(b)))
                 .limit(20)
@@ -85,7 +85,7 @@ public class AiQueryService {
 
     private List<Map<String, Object>> orders(Map<String, Object> args) {
         String status = str(args.get("status"));
-        return orderMapper.list(MerchantContext.MERCHANT_ID).stream()
+        return orderMapper.list(MerchantContext.merchantId()).stream()
                 .filter(o -> status == null || status.equals(o.getOrderStatus()))
                 .limit(20)
                 .map(o -> {
@@ -103,7 +103,7 @@ public class AiQueryService {
 
     private List<Map<String, Object>> afterSales(Map<String, Object> args) {
         String status = str(args.get("status"));
-        return afterSalesMapper.list(MerchantContext.MERCHANT_ID).stream()
+        return afterSalesMapper.list(MerchantContext.merchantId()).stream()
                 .filter(a -> status == null || status.equals(a.getStatus()))
                 .limit(20)
                 .map(a -> {
@@ -122,7 +122,7 @@ public class AiQueryService {
 
     private List<Map<String, Object>> products(Map<String, Object> args) {
         String keyword = str(args.get("keyword"));
-        return productMapper.list(MerchantContext.MERCHANT_ID).stream()
+        return productMapper.list(MerchantContext.merchantId()).stream()
                 .filter(p -> keyword == null || p.getName().toLowerCase().contains(keyword.toLowerCase()))
                 .limit(20)
                 .map(p -> {
@@ -140,7 +140,7 @@ public class AiQueryService {
 
     private List<Map<String, Object>> customers(Map<String, Object> args) {
         String keyword = str(args.get("keyword"));
-        return customerMapper.list(MerchantContext.MERCHANT_ID).stream()
+        return customerMapper.list(MerchantContext.merchantId()).stream()
                 .filter(c -> keyword == null
                         || (c.getName() != null && c.getName().toLowerCase().contains(keyword.toLowerCase()))
                         || (c.getPhone() != null && c.getPhone().contains(keyword)))

@@ -12,6 +12,7 @@ import com.itwangkai.service.AiActionExecutor;
 import com.itwangkai.service.AiTools;
 import com.itwangkai.utils.IdUtils;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -43,11 +44,12 @@ public class AiActionController {
     }
 
     /** 供测试直接调用。 */
+    @Transactional
     Result confirm(String id, String operator) {
         AiActionProposal proposal = requirePending(id);
         Map<String, Object> args = AiTools.parseArgs(proposal.getArgsJson());
         String resultJson = actionExecutor.execute(proposal.getToolName(), args, operator);
-        proposalMapper.updateResult(MerchantContext.MERCHANT_ID, id, "executed",
+        proposalMapper.updateResult(MerchantContext.merchantId(), id, "executed",
                 resultJson, LocalDateTime.now());
         insertResultMessage(proposal, "已确认执行「" + proposal.getToolName() + "」：" + resultJson);
         return Result.success(resultJson);
@@ -56,19 +58,19 @@ public class AiActionController {
     @PostMapping("/merchant/ai-actions/{id}/cancel")
     public Result cancel(@PathVariable String id) {
         AiActionProposal proposal = requirePending(id);
-        proposalMapper.updateResult(MerchantContext.MERCHANT_ID, id, "cancelled", null, LocalDateTime.now());
+        proposalMapper.updateResult(MerchantContext.merchantId(), id, "cancelled", null, LocalDateTime.now());
         return Result.success("已取消");
     }
 
     @GetMapping("/merchant/ai-actions/session/{sessionId}")
     public Result list(@PathVariable String sessionId) {
         List<AiActionProposal> proposals =
-                proposalMapper.listBySession(MerchantContext.MERCHANT_ID, sessionId);
+                proposalMapper.listBySession(MerchantContext.merchantId(), sessionId);
         return Result.success(proposals);
     }
 
     private AiActionProposal requirePending(String id) {
-        AiActionProposal proposal = proposalMapper.getById(MerchantContext.MERCHANT_ID, id);
+        AiActionProposal proposal = proposalMapper.getById(MerchantContext.merchantId(), id);
         if (proposal == null) {
             throw new RuntimeException("提案不存在");
         }
@@ -80,14 +82,14 @@ public class AiActionController {
 
     private void insertResultMessage(AiActionProposal proposal, String content) {
         AiSession session = aiSessionMapper.getById(
-                MerchantContext.MERCHANT_ID, proposal.getSessionId());
+                MerchantContext.merchantId(), proposal.getSessionId());
         if (session == null) {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
         AiMessage message = new AiMessage();
         message.setId(IdUtils.next("MSG"));
-        message.setMerchantId(MerchantContext.MERCHANT_ID);
+        message.setMerchantId(MerchantContext.merchantId());
         message.setSessionId(proposal.getSessionId());
         message.setRole("assistant");
         message.setContent(content);

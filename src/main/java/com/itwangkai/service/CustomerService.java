@@ -1,5 +1,7 @@
 package com.itwangkai.service;
 
+import com.github.pagehelper.Page;
+import com.github.pagehelper.PageHelper;
 import com.itwangkai.common.MerchantContext;
 import com.itwangkai.mapper.CustomerMapper;
 import com.itwangkai.mapper.CustomerPreferenceMapper;
@@ -9,7 +11,7 @@ import com.itwangkai.pojo.Customer;
 import com.itwangkai.pojo.CustomerPreference;
 import com.itwangkai.pojo.CustomerTag;
 import com.itwangkai.utils.IdUtils;
-import com.itwangkai.utils.PageUtils;
+import com.itwangkai.utils.PageQuery;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,7 +22,6 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -40,45 +41,44 @@ public class CustomerService {
     @Autowired
     private OrderMapper orderMapper;
 
+    /**
+     * 客户分页。
+     *
+     * <p>筛选（含标签模糊匹配）与统计全部下推 SQL；当前页客户的下单聚合、
+     * 标签、偏好用三次批量查询补齐，避免对每条客户单独回查。
+     */
     public Map<String, Object> page(String keyword, String memberLevel,
                                     String status, int page, int pageSize) {
-        List<Customer> all = customerMapper.list(MerchantContext.MERCHANT_ID);
+        String merchantId = MerchantContext.merchantId();
+        String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
 
-        List<Customer> filtered = all.stream()
-                .filter(customer -> matchesKeyword(customer, keyword))
-                .filter(customer -> memberLevel == null || memberLevel.isBlank()
-                        || memberLevel.equals(customer.getMemberLevel()))
-                .filter(customer -> status == null || status.isBlank()
-                        || status.equals(customer.getStatus()))
-                .toList();
+        PageQuery query = PageQuery.of(page, pageSize);
+        PageHelper.startPage(query.page(), query.pageSize());
 
-        assemble(filtered);
+        List<Customer> rows = customerMapper.listByFilter(
+                merchantId, normalizedKeyword, memberLevel, status);
 
-        List<Customer> rows = PageUtils.page(filtered, page, pageSize).getRows();
+        Page<Customer> paged = (Page<Customer>) rows;
 
-        BigDecimal totalSpent = filtered.stream()
-                .map(customer -> customer.getTotalSpent() == null
-                        ? BigDecimal.ZERO : customer.getTotalSpent())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assemble(paged.getResult());
+
+        Map<String, Object> aggregate = customerMapper.statisticsByFilter(
+                merchantId, normalizedKeyword, memberLevel, status);
 
         Map<String, Object> statistics = new HashMap<>();
-        statistics.put("totalCustomerCount", filtered.size());
-        statistics.put("vipCount", filtered.stream()
-                .filter(customer -> "vip".equals(customer.getMemberLevel()))
-                .count());
-        statistics.put("repeatCustomerCount", filtered.stream()
-                .filter(customer -> (customer.getOrderCount() == null ? 0 : customer.getOrderCount()) >= 2)
-                .count());
-        statistics.put("totalSpent", totalSpent);
+        statistics.put("totalCustomerCount", longValue(aggregate, "totalCustomerCount"));
+        statistics.put("vipCount", longValue(aggregate, "vipCount"));
+        statistics.put("repeatCustomerCount", longValue(aggregate, "repeatCustomerCount"));
+        statistics.put("totalSpent", decimalValue(aggregate, "totalSpent"));
 
         return Map.of(
                 "statistics", statistics,
-                "total", (long) filtered.size(),
-                "rows", rows);
+                "total", paged.getTotal(),
+                "rows", paged.getResult());
     }
 
     public Customer detail(String id) {
-        Customer customer = customerMapper.getById(MerchantContext.MERCHANT_ID, id);
+        Customer customer = customerMapper.getById(MerchantContext.merchantId(), id);
 
         if (customer == null) {
             return null;
@@ -93,33 +93,42 @@ public class CustomerService {
     public Customer updateProfile(String id, String memberLevel, String status,
                                   List<String> tags, List<String> preferredCategories,
                                   String remark) {
-        Customer existing = customerMapper.getById(MerchantContext.MERCHANT_ID, id);
+        Customer existing = customerMapper.getById(MerchantContext.merchantId(), id);
 
         if (existing == null) {
             throw new RuntimeException("客户不存在");
         }
 
         customerMapper.updateProfile(
-                MerchantContext.MERCHANT_ID, id, memberLevel, status,
+                MerchantContext.merchantId(), id, memberLevel, status,
                 remark == null ? "" : remark, LocalDateTime.now());
 
         LocalDateTime now = LocalDateTime.now();
 
-        customerTagMapper.deleteByCustomerId(MerchantContext.MERCHANT_ID, id);
+        // 标签与偏好是「全量替换」语义：先删旧再插新，故必须包在事务里
+        replaceTags(id, tags, now);
+        replacePreferences(id, preferredCategories, now);
 
-        List<String> normalizedTags = normalizeList(tags, 10, 12);
+        return detail(id);
+    }
 
-        for (String tagName : normalizedTags) {
+    private void replaceTags(String customerId, List<String> tags, LocalDateTime now) {
+        customerTagMapper.deleteByCustomerId(MerchantContext.merchantId(), customerId);
+
+        for (String tagName : normalizeList(tags, 10, 12)) {
             CustomerTag tag = new CustomerTag();
             tag.setId(IdUtils.next("CTG"));
-            tag.setMerchantId(MerchantContext.MERCHANT_ID);
-            tag.setCustomerId(id);
+            tag.setMerchantId(MerchantContext.merchantId());
+            tag.setCustomerId(customerId);
             tag.setTagName(tagName);
             tag.setCreatedAt(now);
             customerTagMapper.insert(tag);
         }
+    }
 
-        customerPreferenceMapper.deleteByCustomerId(MerchantContext.MERCHANT_ID, id);
+    private void replacePreferences(String customerId, List<String> preferredCategories,
+                                    LocalDateTime now) {
+        customerPreferenceMapper.deleteByCustomerId(MerchantContext.merchantId(), customerId);
 
         List<String> normalizedCategories = normalizeList(preferredCategories, 8, 50);
         int sortOrder = 1;
@@ -127,28 +136,33 @@ public class CustomerService {
         for (String category : normalizedCategories) {
             CustomerPreference preference = new CustomerPreference();
             preference.setId(IdUtils.next("CPF"));
-            preference.setMerchantId(MerchantContext.MERCHANT_ID);
-            preference.setCustomerId(id);
+            preference.setMerchantId(MerchantContext.merchantId());
+            preference.setCustomerId(customerId);
             preference.setCategory(category);
             preference.setSortOrder(sortOrder++);
             preference.setCreatedAt(now);
             customerPreferenceMapper.insert(preference);
         }
-
-        return detail(id);
     }
 
+    /**
+     * 补齐当前页客户的下单聚合、标签与偏好。
+     *
+     * <p>下单聚合只查这批客户，不再对全商家订单做 group by 后在内存里筛。
+     */
     private void assemble(List<Customer> customers) {
         if (customers.isEmpty()) {
             return;
         }
+
+        String merchantId = MerchantContext.merchantId();
 
         List<String> customerIds = customers.stream()
                 .map(Customer::getId)
                 .toList();
 
         Map<String, Map<String, Object>> orderAggregate = orderMapper
-                .aggregateByCustomer(MerchantContext.MERCHANT_ID)
+                .aggregateByCustomerIds(merchantId, customerIds)
                 .stream()
                 .collect(Collectors.toMap(
                         row -> String.valueOf(row.get("customerId")),
@@ -156,14 +170,14 @@ public class CustomerService {
                         (first, second) -> first));
 
         Map<String, List<String>> tagsByCustomer = customerTagMapper
-                .listByCustomerIds(MerchantContext.MERCHANT_ID, customerIds)
+                .listByCustomerIds(merchantId, customerIds)
                 .stream()
                 .collect(Collectors.groupingBy(
                         CustomerTag::getCustomerId,
                         Collectors.mapping(CustomerTag::getTagName, Collectors.toList())));
 
         Map<String, List<String>> preferencesByCustomer = customerPreferenceMapper
-                .listByCustomerIds(MerchantContext.MERCHANT_ID, customerIds)
+                .listByCustomerIds(merchantId, customerIds)
                 .stream()
                 .collect(Collectors.groupingBy(
                         CustomerPreference::getCustomerId,
@@ -198,24 +212,6 @@ public class CustomerService {
         });
     }
 
-    private boolean matchesKeyword(Customer customer, String keyword) {
-        if (keyword == null || keyword.isBlank()) {
-            return true;
-        }
-
-        String normalized = keyword.trim().toLowerCase(Locale.ROOT);
-
-        String name = customer.getName() == null ? "" : customer.getName().toLowerCase(Locale.ROOT);
-        String phone = customer.getPhone() == null ? "" : customer.getPhone().toLowerCase(Locale.ROOT);
-        String city = customer.getCity() == null ? "" : customer.getCity().toLowerCase(Locale.ROOT);
-        String tags = customer.getTags() == null ? "" : String.join(" ", customer.getTags()).toLowerCase(Locale.ROOT);
-
-        return name.contains(normalized)
-                || phone.contains(normalized)
-                || city.contains(normalized)
-                || tags.contains(normalized);
-    }
-
     private List<String> normalizeList(List<String> list, int maxCount, int maxLength) {
         if (list == null) {
             return List.of();
@@ -236,5 +232,17 @@ public class CustomerService {
         }
 
         return List.copyOf(result);
+    }
+
+    private static long longValue(Map<String, Object> row, String key) {
+        Object value = row == null ? null : row.get(key);
+
+        return value instanceof Number number ? number.longValue() : 0L;
+    }
+
+    private static BigDecimal decimalValue(Map<String, Object> row, String key) {
+        Object value = row == null ? null : row.get(key);
+
+        return value == null ? BigDecimal.ZERO : new BigDecimal(value.toString());
     }
 }

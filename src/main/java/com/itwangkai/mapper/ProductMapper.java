@@ -17,6 +17,90 @@ public interface ProductMapper {
     @Select("select * from product where merchant_id = #{merchantId} and deleted = false order by update_time desc")
     List<Product> list(String merchantId);
 
+    /**
+     * 分页查询商品，筛选条件下推到 SQL。
+     *
+     * <p>库存状态口径必须和原内存实现保持一致：
+     * normal 为库存 &gt;= 10，low 为 0 &lt; 库存 &lt; 10，out 为库存 = 0。
+     * stock 为 NULL 时按 0 处理，因此归入 out。
+     */
+    @Select("""
+            <script>
+            select * from product
+            where merchant_id = #{merchantId} and deleted = false
+            <if test="keyword != null and keyword != ''">
+                and name like concat('%', #{keyword}, '%')
+            </if>
+            <if test="status != null and status != ''">
+                and status = #{status}
+            </if>
+            <if test="stockStatus == 'normal'">
+                and coalesce(stock, 0) &gt;= 10
+            </if>
+            <if test="stockStatus == 'low'">
+                and coalesce(stock, 0) &gt; 0 and coalesce(stock, 0) &lt; 10
+            </if>
+            <if test="stockStatus == 'out'">
+                and coalesce(stock, 0) = 0
+            </if>
+            <if test="stockStatus == 'warning'">
+                and coalesce(stock, 0) &lt; 10
+            </if>
+            order by update_time desc, id
+            </script>
+            """)
+    List<Product> listByFilter(@Param("merchantId") String merchantId,
+                               @Param("keyword") String keyword,
+                               @Param("status") String status,
+                               @Param("stockStatus") String stockStatus);
+
+    /** 分页总数，与 {@link #listByFilter} 使用同一套条件。 */
+    @Select("""
+            <script>
+            select count(*) from product
+            where merchant_id = #{merchantId} and deleted = false
+            <if test="keyword != null and keyword != ''">
+                and name like concat('%', #{keyword}, '%')
+            </if>
+            <if test="status != null and status != ''">
+                and status = #{status}
+            </if>
+            <if test="stockStatus == 'normal'">
+                and coalesce(stock, 0) &gt;= 10
+            </if>
+            <if test="stockStatus == 'low'">
+                and coalesce(stock, 0) &gt; 0 and coalesce(stock, 0) &lt; 10
+            </if>
+            <if test="stockStatus == 'out'">
+                and coalesce(stock, 0) = 0
+            </if>
+            <if test="stockStatus == 'warning'">
+                and coalesce(stock, 0) &lt; 10
+            </if>
+            </script>
+            """)
+    long countByFilter(@Param("merchantId") String merchantId,
+                       @Param("keyword") String keyword,
+                       @Param("status") String status,
+                       @Param("stockStatus") String stockStatus);
+
+    /**
+     * 库存页顶部统计：商品总数 / 总库存 / 低库存数 / 售罄数。
+     *
+     * <p>这四个数字原本是对全量商品在内存里遍历得出的，改成一次聚合查询，
+     * 避免为了几个计数把整张商品表读进 JVM。
+     */
+    @Select("""
+            select
+                count(*) as totalProducts,
+                coalesce(sum(coalesce(stock, 0)), 0) as totalStock,
+                coalesce(sum(case when coalesce(stock, 0) > 0 and coalesce(stock, 0) < 10 then 1 else 0 end), 0) as lowStockCount,
+                coalesce(sum(case when coalesce(stock, 0) = 0 then 1 else 0 end), 0) as outOfStockCount
+            from product
+            where merchant_id = #{merchantId} and deleted = false
+            """)
+    java.util.Map<String, Object> inventoryStatistics(@Param("merchantId") String merchantId);
+
     @Select("select * from product where id = #{id} and merchant_id = #{merchantId} and deleted = false")
     Product getById(@Param("merchantId") String merchantId,
                     @Param("id") String id);

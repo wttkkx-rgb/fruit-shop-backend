@@ -5,26 +5,42 @@
 <mapper namespace="com.itwangkai.mapper.EmpMapper">
 
     <select id="list" resultType="com.itwangkai.pojo.Emp">
-        select * from employee
+        select * from `user`
         <where>
             <if test="name != null and name != ''">
                 and name like concat('%', #{name}, '%')
             </if>
-            <if test="gender != null">
+            <if test="gender != null and gender != ''">
                 and gender = #{gender}
             </if>
+            <!-- 原实现用 hire_date = #{hireDate} 精确匹配日期，几乎查不到数据，
+                 改为按日范围匹配，避免时间部分导致的漏查 -->
             <if test="hireDate != null">
-                and hire_date = #{hireDate}
+                and hire_date &gt;= #{hireDate}
+                and hire_date &lt; date_add(#{hireDate}, interval 1 day)
             </if>
             <if test="lastLoginAt != null">
-                and last_login_at = #{lastLoginAt}
+                and last_login_at &gt;= #{lastLoginAt}
+                and last_login_at &lt; date_add(#{lastLoginAt}, interval 1 day)
             </if>
         </where>
         order by id
     </select>
 
+    <insert id="insert">
+        insert into `user` (
+            id, merchant_id, username, password_salt, password_hash,
+            name, avatar, gender, role, hire_date, last_login_at, status,
+            created_at, update_time
+        ) values (
+            #{id}, #{merchantId}, #{username}, #{passwordSalt}, #{passwordHash},
+            #{name}, #{avatar}, #{gender}, #{role}, #{hireDate}, #{lastLoginAt}, #{status},
+            now(), now()
+        )
+    </insert>
+
     <delete id="delete">
-        delete from employee
+        delete from `user`
         where id in
         <foreach collection="ids" item="id" open="(" separator="," close=")">
             #{id}
@@ -32,17 +48,20 @@
     </delete>
 
     <update id="update">
-        update employee
+        update `user`
         <set>
             <if test="name != null">name = #{name},</if>
             <if test="avatar != null">avatar = #{avatar},</if>
             <if test="gender != null">gender = #{gender},</if>
-            <if test="username != null">username = #{username},</if>
-            <if test="password != null">password = #{password},</if>
             <if test="role != null">role = #{role},</if>
             <if test="hireDate != null">hire_date = #{hireDate},</if>
-            <if test="lastLoginAt != null">last_login_at = #{lastLoginAt},</if>
             <if test="status != null">status = #{status},</if>
+            <!-- 改密时必须同时更新盐值与摘要，禁止单独写入明文 -->
+            <if test="passwordHash != null and passwordSalt != null">
+                password_salt = #{passwordSalt},
+                password_hash = #{passwordHash},
+            </if>
+            update_time = now(),
         </set>
         where id = #{id}
     </update>

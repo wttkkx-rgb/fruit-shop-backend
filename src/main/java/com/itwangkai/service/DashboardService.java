@@ -57,16 +57,13 @@ public class DashboardService {
     private CustomerMapper customerMapper;
 
     public Map<String, Object> dashboard(LocalDate begin, LocalDate end) {
-        List<Order> orders = orderMapper.list(MerchantContext.MERCHANT_ID);
-        List<Product> products = productMapper.list(MerchantContext.MERCHANT_ID);
-        List<AfterSales> afterSales = afterSalesMapper.list(MerchantContext.MERCHANT_ID);
-        List<Customer> customers = customerMapper.list(MerchantContext.MERCHANT_ID);
+        List<Order> orders = orderMapper.list(MerchantContext.merchantId());
+        List<Product> products = productMapper.list(MerchantContext.merchantId());
+        List<AfterSales> afterSales = afterSalesMapper.list(MerchantContext.merchantId());
+        List<Customer> customers = customerMapper.list(MerchantContext.merchantId());
 
-        // 演示环境以订单中最新的日期作为“今日”，避免种子数据过旧导致统计为 0
-        LocalDate statsDate = orders.stream()
-                .map(order -> order.getCreatedAt().toLocalDate())
-                .max(LocalDate::compareTo)
-                .orElse(LocalDate.now());
+        // “今日”使用系统当前日期，不随演示数据回退
+        LocalDate statsDate = LocalDate.now();
 
         BigDecimal todaySales = orders.stream()
                 .filter(order -> order.getCreatedAt().toLocalDate().equals(statsDate))
@@ -181,7 +178,7 @@ public class DashboardService {
 
     private List<Map<String, Object>> buildHotProducts(List<Product> products) {
         Map<String, BigDecimal> revenueByProduct = orderProductMapper
-                .sumRevenueByProduct(MerchantContext.MERCHANT_ID)
+                .sumRevenueByProduct(MerchantContext.merchantId())
                 .stream()
                 .collect(Collectors.toMap(
                         row -> String.valueOf(row.get("productId")),
@@ -248,7 +245,7 @@ public class DashboardService {
                 .toList();
 
         Map<String, List<OrderProduct>> productByOrder = orderProductMapper
-                .listByOrderIds(MerchantContext.MERCHANT_ID, orderIds)
+                .listByOrderIds(MerchantContext.merchantId(), orderIds)
                 .stream()
                 .collect(Collectors.groupingBy(OrderProduct::getOrderId));
 

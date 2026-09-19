@@ -15,8 +15,10 @@ import com.itwangkai.pojo.Order;
 import com.itwangkai.pojo.Product;
 import com.itwangkai.utils.IdUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -58,6 +60,14 @@ public class AiAssistantService {
 
     private AiDeepSeekRouter deepSeekRouter;
 
+    /**
+     * 自身代理。用于在类内部调用带 {@code @Transactional} 的方法时，仍能走 Spring AOP。
+     * 用 {@code @Lazy} 避免构造期循环依赖。
+     */
+    @Autowired
+    @Lazy
+    private AiAssistantService selfProxy;
+
     @Autowired
     private AiMessageMapper aiMessageMapper;
 
@@ -68,13 +78,10 @@ public class AiAssistantService {
     private ProductMapper productMapper;
 
     public Map<String, Object> overview() {
-        List<Order> orders = orderMapper.list(MerchantContext.MERCHANT_ID);
-        List<Product> products = productMapper.list(MerchantContext.MERCHANT_ID);
+        List<Order> orders = orderMapper.list(MerchantContext.merchantId());
+        List<Product> products = productMapper.list(MerchantContext.merchantId());
 
-        LocalDate statsDate = orders.stream()
-                .map(order -> order.getCreatedAt().toLocalDate())
-                .max(LocalDate::compareTo)
-                .orElse(LocalDate.now());
+        LocalDate statsDate = LocalDate.now();
 
         BigDecimal todaySales = orders.stream()
                 .filter(order -> order.getCreatedAt().toLocalDate().equals(statsDate))
@@ -104,14 +111,14 @@ public class AiAssistantService {
     }
 
     public List<AiPrompt> prompts() {
-        return aiPromptMapper.listEnabled(MerchantContext.MERCHANT_ID);
+        return aiPromptMapper.listEnabled(MerchantContext.merchantId());
     }
 
     public List<AiMessage> activeMessages() {
         AiSession session = getOrCreateActiveSession();
 
         return enrichProposals(aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId()));
+                MerchantContext.merchantId(), session.getId()));
     }
 
     private AiDeepSeekRouter deepSeekRouter() {
@@ -127,7 +134,7 @@ public class AiAssistantService {
         for (AiMessage message : messages) {
             if (message.getActionProposalId() != null) {
                 AiActionProposal proposal = aiActionProposalMapper.getById(
-                        MerchantContext.MERCHANT_ID, message.getActionProposalId());
+                        MerchantContext.merchantId(), message.getActionProposalId());
                 if (proposal != null) {
                     message.setActionProposalStatus(proposal.getStatus());
                 }
@@ -140,10 +147,12 @@ public class AiAssistantService {
     public AiSession createSession(String title) {
         LocalDateTime now = LocalDateTime.now();
         String sessionId = IdUtils.next("SESSION");
+        String merchantId = MerchantContext.merchantId();
 
         AiSession session = new AiSession();
         session.setId(sessionId);
-        session.setMerchantId(MerchantContext.MERCHANT_ID);
+        session.setMerchantId(merchantId);
+        session.setCreatedByUserId(MerchantContext.userId());
         session.setTitle(title == null || title.isBlank() ? "新会话" : title);
         session.setCreatedAt(now);
         session.setUpdateTime(now);
@@ -152,38 +161,54 @@ public class AiAssistantService {
 
         insertWelcomeMessage(sessionId, now);
 
+        // 新建的会话即成为当前激活会话
+        String userId = MerchantContext.userId();
+
+        if (StringUtils.hasText(userId)) {
+            aiSessionMapper.setActive(merchantId, userId, sessionId);
+        }
+
         return detail(sessionId);
     }
 
     public List<AiSession> sessionList() {
-        List<AiSession> sessions = aiSessionMapper.list(MerchantContext.MERCHANT_ID);
+        List<AiSession> sessions = aiSessionMapper.list(MerchantContext.merchantId());
 
         sessions.forEach(session -> session.setMessages(enrichProposals(
                 aiMessageMapper.listBySessionId(
-                        MerchantContext.MERCHANT_ID, session.getId()))));
+                        MerchantContext.merchantId(), session.getId()))));
 
         return sessions;
     }
 
     public AiSession detail(String id) {
-        AiSession session = aiSessionMapper.getById(MerchantContext.MERCHANT_ID, id);
+        AiSession session = aiSessionMapper.getById(MerchantContext.merchantId(), id);
 
         if (session == null) {
             return null;
         }
 
         session.setMessages(enrichProposals(aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId())));
+                MerchantContext.merchantId(), session.getId())));
 
         return session;
     }
 
     @Transactional
     public AiSession activate(String id) {
-        AiSession session = aiSessionMapper.getById(MerchantContext.MERCHANT_ID, id);
+        AiSession session = aiSessionMapper.getById(MerchantContext.merchantId(), id);
 
         if (session == null) {
             throw new RuntimeException("会话不存在");
+        }
+
+        // 切换激活会话：写入 user.active_ai_session_id，而不是只更新 update_time。
+        // 原实现只 touch 时间戳，靠「最新时间」间接表示激活，一旦会话因发消息
+        // 被 touch，激活目标就会被悄悄改变。
+        String userId = MerchantContext.userId();
+
+        if (StringUtils.hasText(userId)) {
+            aiSessionMapper.setActive(MerchantContext.merchantId(), userId, id);
         }
 
         aiSessionMapper.touch(id, LocalDateTime.now());
@@ -203,14 +228,14 @@ public class AiAssistantService {
         LocalDateTime now = LocalDateTime.now();
 
         List<AiMessage> existingMessages = aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId());
+                MerchantContext.merchantId(), session.getId());
 
         boolean firstUserMessage = existingMessages.stream()
                 .noneMatch(message -> "user".equals(message.getRole()));
 
         AiMessage userMessage = new AiMessage();
         userMessage.setId(IdUtils.next("MSG"));
-        userMessage.setMerchantId(MerchantContext.MERCHANT_ID);
+        userMessage.setMerchantId(MerchantContext.merchantId());
         userMessage.setSessionId(session.getId());
         userMessage.setRole("user");
         userMessage.setContent(normalizedContent);
@@ -232,7 +257,7 @@ public class AiAssistantService {
 
         AiMessage assistantMessage = new AiMessage();
         assistantMessage.setId(IdUtils.next("MSG"));
-        assistantMessage.setMerchantId(MerchantContext.MERCHANT_ID);
+        assistantMessage.setMerchantId(MerchantContext.merchantId());
         assistantMessage.setSessionId(session.getId());
         assistantMessage.setRole("assistant");
         assistantMessage.setContent(reply);
@@ -244,7 +269,7 @@ public class AiAssistantService {
         aiSessionMapper.touch(session.getId(), assistantMessage.getCreatedAt());
 
         return enrichProposals(aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId()));
+                MerchantContext.merchantId(), session.getId()));
     }
 
     @Transactional
@@ -252,46 +277,80 @@ public class AiAssistantService {
         AiSession session = getOrCreateActiveSession();
         LocalDateTime now = LocalDateTime.now();
 
-        aiMessageMapper.deleteBySessionId(MerchantContext.MERCHANT_ID, session.getId());
-        aiActionProposalMapper.deleteBySession(MerchantContext.MERCHANT_ID, session.getId());
+        aiMessageMapper.deleteBySessionId(MerchantContext.merchantId(), session.getId());
+        aiActionProposalMapper.deleteBySession(MerchantContext.merchantId(), session.getId());
         aiSessionMapper.updateTitle(session.getId(), "新会话", now);
 
         insertWelcomeMessage(session.getId(), now);
 
         return aiMessageMapper.listBySessionId(
-                MerchantContext.MERCHANT_ID, session.getId());
+                MerchantContext.merchantId(), session.getId());
     }
 
     @Transactional
     public List<AiSession> deleteSession(String id) {
-        aiMessageMapper.deleteBySessionId(MerchantContext.MERCHANT_ID, id);
-        aiActionProposalMapper.deleteBySession(MerchantContext.MERCHANT_ID, id);
-        aiSessionMapper.deleteById(MerchantContext.MERCHANT_ID, id);
+        aiMessageMapper.deleteBySessionId(MerchantContext.merchantId(), id);
+        aiActionProposalMapper.deleteBySession(MerchantContext.merchantId(), id);
+        aiSessionMapper.deleteById(MerchantContext.merchantId(), id);
 
         List<AiSession> remaining = sessionList();
 
         if (remaining.isEmpty()) {
-            createSession("新会话");
+            // 注意：这里必须用 self() 而不是直接写 createSession(...)。
+            // 同类内部直接调用不走 Spring 代理，内部方法的 @Transactional 会失效，
+            // 会话与欢迎语将不在同一事务内，失败时留下没有欢迎语的空会话。
+            self().createSession("新会话");
+
             return sessionList();
         }
 
         return remaining;
     }
 
-    private AiSession getOrCreateActiveSession() {
-        List<AiSession> sessions = aiSessionMapper.list(MerchantContext.MERCHANT_ID);
+    /**
+     * 取得自身的 Spring 代理，用于需要跨代理调用以让 {@code @Transactional} 生效的场景。
+     *
+     * <p>用 {@code @Lazy} 注入自身是为了避免构造期循环依赖；只有在真正调用时才解析代理。
+     */
+    private AiAssistantService self() {
+        return selfProxy;
+    }
 
-        if (!sessions.isEmpty()) {
-            return sessions.get(0);
+    /**
+     * 取当前激活会话；没有会话时通过代理新建一个，保证新建流程的事务语义。
+     *
+     * <p>激活目标以 {@code user.active_ai_session_id} 为准（见 01_schema.sql），
+     * 为空时回退到该商家最新创建的会话；两者都没有则新建。
+     *
+     * <p>注意这里不能直接写 {@code createSession("新会话")}：同类内部调用不走
+     * Spring 代理，内部的 {@code @Transactional} 会静默失效，会话与欢迎语将
+     * 不在同一事务内，失败时会留下没有欢迎语的空会话。
+     */
+    private AiSession getOrCreateActiveSession() {
+        String merchantId = MerchantContext.merchantId();
+        String userId = MerchantContext.userId();
+
+        if (StringUtils.hasText(userId)) {
+            AiSession active = aiSessionMapper.getActive(merchantId, userId);
+
+            if (active != null) {
+                return active;
+            }
         }
 
-        return createSession("新会话");
+        AiSession latest = aiSessionMapper.getLatest(merchantId);
+
+        if (latest != null) {
+            return latest;
+        }
+
+        return self().createSession("新会话");
     }
 
     private void insertWelcomeMessage(String sessionId, LocalDateTime time) {
         AiMessage welcome = new AiMessage();
         welcome.setId(IdUtils.next("MSG"));
-        welcome.setMerchantId(MerchantContext.MERCHANT_ID);
+        welcome.setMerchantId(MerchantContext.merchantId());
         welcome.setSessionId(sessionId);
         welcome.setRole("assistant");
         welcome.setContent(WELCOME_MESSAGE);

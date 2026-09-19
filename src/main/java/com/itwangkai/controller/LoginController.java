@@ -1,5 +1,6 @@
 package com.itwangkai.controller;
 
+import com.itwangkai.common.MerchantContext;
 import com.itwangkai.pojo.Emp;
 import com.itwangkai.pojo.Result;
 import com.itwangkai.service.EmpService;
@@ -22,23 +23,27 @@ public class LoginController {
 
     @PostMapping("/login")
     public Result login(@RequestBody Emp emp) {
-        log.info("员工登录:{}", emp);
+        // 不打印明文密码，只记录账号
+        log.info("员工登录: username={}", emp == null ? null : emp.getUsername());
+
         Emp e = empService.login(emp);
 
-        // 登录成功
-        if (e != null) {
-            Map<String, Object> claims = new HashMap<>();
-            claims.put("id", e.getId());
-            claims.put("name", e.getName());
-            claims.put("username", e.getUsername());
-            claims.put("avatar", e.getAvatar() == null ? "" : e.getAvatar());
-
-            String jwt = JwtUtils.genJWT(claims); // jwt包含登录的员工信息
-            return Result.success(jwt);
+        if (e == null) {
+            return Result.error("账号或密码错误");
         }
 
-        //登录失败，返回失败响应
-        return Result.error("登录失败");
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("id", e.getId());
+        // merchantId 是租户隔离的依据，必须由服务端签发，
+        // 后续请求由拦截器解析后写入 MerchantContext
+        claims.put(MerchantContext.CLAIM_MERCHANT_ID, e.getMerchantId());
+        claims.put(MerchantContext.CLAIM_NAME, e.getName());
+        claims.put("username", e.getUsername());
+        claims.put("role", e.getRole());
+        claims.put("avatar", e.getAvatar() == null ? "" : e.getAvatar());
 
+        String jwt = JwtUtils.genJWT(claims);
+
+        return Result.success(jwt);
     }
 }

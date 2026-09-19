@@ -13,7 +13,6 @@ import com.itwangkai.pojo.Shipping;
 import com.itwangkai.pojo.StockRecord;
 import com.itwangkai.utils.IdUtils;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
@@ -48,9 +47,20 @@ public class AiActionExecutor {
         this.stockRecordMapper = stockRecordMapper;
     }
 
-    @Transactional
+    /**
+     * 执行 AI 写工具。
+     *
+     * <p>事务边界说明：各个 {@code case} 分支内部有数据库写操作，直接写
+     * {@code @Transactional} 在这里是<b>无效</b>的——switch 表达式调用的是同类私有方法，
+     * 不经过 Spring 代理，AOP 不会织入。事务统一由调用方
+     * {@code AiActionController.confirm} 声明，保证「执行工具 + 回写提案状态 +
+     * 插入结果消息」三步同生共死。
+     *
+     * <p>因此本方法要求调用方已开启事务；若被直接调用（如单元测试），
+     * 则退化为逐语句自动提交，与加注解前的实际行为一致。
+     */
     public String execute(String toolName, Map<String, Object> args, String operator) {
-        String result = switch (toolName) {
+        return switch (toolName) {
             case "update_stock" -> updateStock(args, operator);
             case "ship_order" -> shipOrder(args);
             case "update_order_status" -> updateOrderStatus(args);
@@ -59,7 +69,6 @@ public class AiActionExecutor {
             case "update_product_price" -> updateProductPrice(args);
             default -> throw new IllegalArgumentException("未知写工具: " + toolName);
         };
-        return result;
     }
 
     private String updateStock(Map<String, Object> args, String operator) {
@@ -72,11 +81,11 @@ public class AiActionExecutor {
         LocalDateTime now = LocalDateTime.now();
         int beforeStock = product.getStock() == null ? 0 : product.getStock();
 
-        productMapper.updateStock(MerchantContext.MERCHANT_ID, productId, newStock, now);
+        productMapper.updateStock(MerchantContext.merchantId(), productId, newStock, now);
 
         StockRecord record = new StockRecord();
         record.setId(IdUtils.next("STK"));
-        record.setMerchantId(MerchantContext.MERCHANT_ID);
+        record.setMerchantId(MerchantContext.merchantId());
         record.setProductId(productId);
         record.setProductName(product.getName());
         record.setAdjustmentType("set");
@@ -106,7 +115,7 @@ public class AiActionExecutor {
         LocalDateTime now = LocalDateTime.now();
         Shipping shipping = new Shipping();
         shipping.setId(IdUtils.next("SHIP"));
-        shipping.setMerchantId(MerchantContext.MERCHANT_ID);
+        shipping.setMerchantId(MerchantContext.merchantId());
         shipping.setOrderId(orderId);
         shipping.setShippingCompany(company);
         shipping.setTrackingNo(str(args.get("trackingNo")));
@@ -114,7 +123,7 @@ public class AiActionExecutor {
         shipping.setCreatedAt(now);
         shipping.setUpdateTime(now);
         shippingMapper.insert(shipping);
-        orderMapper.updateStatus(MerchantContext.MERCHANT_ID, orderId, "shipped", now);
+        orderMapper.updateStatus(MerchantContext.merchantId(), orderId, "shipped", now);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("orderId", orderId);
@@ -132,7 +141,7 @@ public class AiActionExecutor {
             throw new IllegalArgumentException("非法订单状态: " + status);
         }
         Order order = requireOrder(orderId);
-        orderMapper.updateStatus(MerchantContext.MERCHANT_ID, orderId, status, LocalDateTime.now());
+        orderMapper.updateStatus(MerchantContext.merchantId(), orderId, status, LocalDateTime.now());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("orderId", orderId);
         result.put("orderNo", order.getOrderNo() == null ? "" : order.getOrderNo());
@@ -146,11 +155,11 @@ public class AiActionExecutor {
         if (!AFTER_SALES_STATUSES.contains(status)) {
             throw new IllegalArgumentException("非法售后状态: " + status);
         }
-        AfterSales afterSales = afterSalesMapper.getById(MerchantContext.MERCHANT_ID, afterSalesId);
+        AfterSales afterSales = afterSalesMapper.getById(MerchantContext.merchantId(), afterSalesId);
         if (afterSales == null) {
             throw new IllegalArgumentException("售后申请不存在");
         }
-        afterSalesMapper.updateStatus(MerchantContext.MERCHANT_ID, afterSalesId, status,
+        afterSalesMapper.updateStatus(MerchantContext.merchantId(), afterSalesId, status,
                 str(args.get("remark")), LocalDateTime.now());
         return json(Map.of("afterSalesId", afterSalesId, "status", status));
     }
@@ -162,7 +171,7 @@ public class AiActionExecutor {
             throw new IllegalArgumentException("非法商品状态: " + status);
         }
         Product product = requireProduct(productId);
-        productMapper.updateStatus(MerchantContext.MERCHANT_ID, productId, status, LocalDateTime.now());
+        productMapper.updateStatus(MerchantContext.merchantId(), productId, status, LocalDateTime.now());
         return json(Map.of("productId", productId, "name", product.getName(), "status", status));
     }
 
@@ -184,7 +193,7 @@ public class AiActionExecutor {
     }
 
     private Product requireProduct(String productId) {
-        Product product = productMapper.getById(MerchantContext.MERCHANT_ID, productId);
+        Product product = productMapper.getById(MerchantContext.merchantId(), productId);
         if (product == null) {
             throw new IllegalArgumentException("商品不存在: " + productId);
         }
@@ -192,7 +201,7 @@ public class AiActionExecutor {
     }
 
     private Order requireOrder(String orderId) {
-        Order order = orderMapper.getById(MerchantContext.MERCHANT_ID, orderId);
+        Order order = orderMapper.getById(MerchantContext.merchantId(), orderId);
         if (order == null) {
             throw new IllegalArgumentException("订单不存在: " + orderId);
         }

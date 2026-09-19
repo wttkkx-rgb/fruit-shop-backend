@@ -6,36 +6,162 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.util.StringUtils;
 
 /**
- * 当前演示环境商家信息。
- * 种子数据中全部业务数据使用 MERCHANT0001；
- * 后续接入商家隔离时，应从 JWT 中解析 merchantId。
+ * 请求级商家上下文。
+ *
+ * <p>租户隔离属于鉴权的一部分，必须由服务端从已校验签名的 JWT 中解析，
+ * 而不是固定常量、更不能由前端传入。解析结果放入 {@link ThreadLocal}，
+ * 供 Service / Mapper 层在本次请求内读取。
+ *
+ * <p>写入与清理统一由登录拦截器负责，业务代码只调用 {@link #merchantId()} 读取。
+ * 请求结束后拦截器调用 {@link #clear()}，避免线程池复用导致跨租户串数据。
  */
 public final class MerchantContext {
 
-    public static final String MERCHANT_ID = "MERCHANT0001";
+    /** JWT 中承载商家 ID 的声明名。 */
+    public static final String CLAIM_MERCHANT_ID = "merchantId";
+
+    /** JWT 中承载用户名的声明名。 */
+    public static final String CLAIM_NAME = "name";
+
+    /** JWT 中承载用户名（登录账号）的声明名。 */
+    public static final String CLAIM_USERNAME = "username";
+
+    /** JWT 中承载用户主键的声明名。 */
+    public static final String CLAIM_USER_ID = "id";
+
+    /** 单商家演示模式的兜底值，仅在未登录的公开接口下使用。 */
+    private static final String DEFAULT_MERCHANT_ID = "MERCHANT0001";
+
+    private static final String DEFAULT_OPERATOR = "管理员";
+
+    private static final ThreadLocal<String> MERCHANT_ID_HOLDER = new ThreadLocal<>();
+
+    private static final ThreadLocal<String> OPERATOR_NAME_HOLDER = new ThreadLocal<>();
+
+    private static final ThreadLocal<String> USER_ID_HOLDER = new ThreadLocal<>();
 
     private MerchantContext() {
     }
 
     /**
-     * 从请求头的 JWT 中解析当前操作人名称
+     * 解析 JWT 并写入当前请求的商家上下文，由登录拦截器在校验通过后调用。
+     */
+    public static void setFromJwt(String jwt) {
+        Claims claims = JwtUtils.parseJWT(jwt);
+
+        String merchantId = claims.get(CLAIM_MERCHANT_ID, String.class);
+
+        if (StringUtils.hasText(merchantId)) {
+            MERCHANT_ID_HOLDER.set(merchantId);
+        }
+
+        String name = claims.get(CLAIM_NAME, String.class);
+
+        if (StringUtils.hasText(name)) {
+            OPERATOR_NAME_HOLDER.set(name);
+        }
+
+        String userId = claims.get(CLAIM_USER_ID, String.class);
+
+        if (StringUtils.hasText(userId)) {
+            USER_ID_HOLDER.set(userId);
+        }
+    }
+
+    /**
+     * 手动写入上下文，供测试或非 HTTP 场景使用。
+     */
+    public static void set(String merchantId, String operatorName) {
+        if (StringUtils.hasText(merchantId)) {
+            MERCHANT_ID_HOLDER.set(merchantId);
+        }
+
+        if (StringUtils.hasText(operatorName)) {
+            OPERATOR_NAME_HOLDER.set(operatorName);
+        }
+    }
+
+    /**
+     * 手动写入完整上下文，供测试或非 HTTP 场景使用。
+     */
+    public static void set(String merchantId, String operatorName, String userId) {
+        set(merchantId, operatorName);
+
+        if (StringUtils.hasText(userId)) {
+            USER_ID_HOLDER.set(userId);
+        }
+    }
+
+    /**
+     * 当前请求的商家 ID。
+     *
+     * <p>正常情况下由拦截器从 JWT 解析写入；若未写入（如未登录的公开接口），
+     * 退回单商家演示默认值以保持向后兼容。
+     */
+    public static String merchantId() {
+        String merchantId = MERCHANT_ID_HOLDER.get();
+
+        return StringUtils.hasText(merchantId) ? merchantId : DEFAULT_MERCHANT_ID;
+    }
+
+    /**
+     * 当前登录用户主键。
+     *
+     * <p>用于读取 {@code user} 表上与用户绑定的偏好，例如
+     * {@code active_ai_session_id}。未登录时返回 {@code null}，调用方需自行兜底。
+     */
+    public static String userId() {
+        return USER_ID_HOLDER.get();
+    }
+
+    /**
+     * 当前操作人名称，用于库存变动记录、售后时间线等审计字段。
+     */
+    public static String operatorName() {
+        String operator = OPERATOR_NAME_HOLDER.get();
+
+        return StringUtils.hasText(operator) ? operator : DEFAULT_OPERATOR;
+    }
+
+    /**
+     * 从请求头的 JWT 中解析当前操作人名称。
+     *
+     * <p>保留该方法以兼容既有调用点：优先返回上下文中的值（拦截器已解析），
+     * 上下文为空时再就地解析一次请求头。
      */
     public static String operatorName(HttpServletRequest request) {
-        String token = request.getHeader("token");
+        String operator = OPERATOR_NAME_HOLDER.get();
 
-        if (StringUtils.hasLength(token)) {
-            try {
-                Claims claims = JwtUtils.parseJWT(token);
-                Object name = claims.get("name");
+        if (StringUtils.hasText(operator)) {
+            return operator;
+        }
 
-                if (name != null && StringUtils.hasLength(name.toString())) {
-                    return name.toString();
+        if (request != null) {
+            String token = request.getHeader("token");
+
+            if (StringUtils.hasText(token)) {
+                try {
+                    Claims claims = JwtUtils.parseJWT(token);
+                    Object name = claims.get(CLAIM_NAME);
+
+                    if (name != null && StringUtils.hasText(name.toString())) {
+                        return name.toString();
+                    }
+                } catch (Exception ignored) {
+                    // 解析失败时使用默认操作人
                 }
-            } catch (Exception ignored) {
-                // 解析失败时使用默认操作人
             }
         }
 
-        return "管理员";
+        return DEFAULT_OPERATOR;
+    }
+
+    /**
+     * 清理当前线程上下文，由拦截器在请求结束后调用。
+     */
+    public static void clear() {
+        MERCHANT_ID_HOLDER.remove();
+        OPERATOR_NAME_HOLDER.remove();
+        USER_ID_HOLDER.remove();
     }
 }

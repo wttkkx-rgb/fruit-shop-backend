@@ -67,15 +67,15 @@ public class AiAnalyticsService {
     /** 一次加载全部分析所需数据。 */
     Context loadContext() {
         Context ctx = new Context();
-        ctx.orders = orderMapper.list(MerchantContext.MERCHANT_ID);
+        ctx.orders = orderMapper.list(MerchantContext.merchantId());
         List<String> orderIds = ctx.orders.stream().map(Order::getId).toList();
         ctx.orderProducts = orderIds.isEmpty()
                 ? List.of()
-                : orderProductMapper.listByOrderIds(MerchantContext.MERCHANT_ID, orderIds);
-        ctx.products = productMapper.list(MerchantContext.MERCHANT_ID);
-        ctx.customers = customerMapper.list(MerchantContext.MERCHANT_ID);
+                : orderProductMapper.listByOrderIds(MerchantContext.merchantId(), orderIds);
+        ctx.products = productMapper.list(MerchantContext.merchantId());
+        ctx.customers = customerMapper.list(MerchantContext.merchantId());
         ctx.customerAggregates = new HashMap<>();
-        for (Map<String, Object> row : orderMapper.aggregateByCustomer(MerchantContext.MERCHANT_ID)) {
+        for (Map<String, Object> row : orderMapper.aggregateByCustomer(MerchantContext.merchantId())) {
             Object customerId = row.get("customerId");
             if (customerId != null) {
                 ctx.customerAggregates.put(String.valueOf(customerId), row);
@@ -84,13 +84,13 @@ public class AiAnalyticsService {
         List<String> customerIds = ctx.customers.stream().map(Customer::getId).toList();
         ctx.preferences = customerIds.isEmpty()
                 ? List.of()
-                : customerPreferenceMapper.listByCustomerIds(MerchantContext.MERCHANT_ID, customerIds);
-        ctx.afterSales = afterSalesMapper.list(MerchantContext.MERCHANT_ID);
-        ctx.shippings = shippingMapper.list(MerchantContext.MERCHANT_ID);
+                : customerPreferenceMapper.listByCustomerIds(MerchantContext.merchantId(), customerIds);
+        ctx.afterSales = afterSalesMapper.list(MerchantContext.merchantId());
+        ctx.shippings = shippingMapper.list(MerchantContext.merchantId());
         List<LogisticsTimeline> logistics = new ArrayList<>();
         for (Shipping shipping : ctx.shippings) {
             logistics.addAll(logisticsTimelineMapper.listByShippingId(
-                    MerchantContext.MERCHANT_ID, shipping.getId()));
+                    MerchantContext.merchantId(), shipping.getId()));
         }
         ctx.logistics = logistics;
         return ctx;

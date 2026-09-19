@@ -31,3 +31,11 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### 本地环境变量与凭据，禁止提交 ###
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+!**/application.properties

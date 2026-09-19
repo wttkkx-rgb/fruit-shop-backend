@@ -1,17 +1,18 @@
 package com.itwangkai.service;
 
+import com.github.pagehelper.Page;
+import com.github.pagehelper.PageHelper;
 import com.itwangkai.common.MerchantContext;
 import com.itwangkai.mapper.ProductMapper;
 import com.itwangkai.pojo.PageResult;
 import com.itwangkai.pojo.Product;
 import com.itwangkai.utils.IdUtils;
-import com.itwangkai.utils.PageUtils;
+import com.itwangkai.utils.PageQuery;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Locale;
 
 @Service
 public class ProductService {
@@ -19,22 +20,31 @@ public class ProductService {
     @Autowired
     private ProductMapper productMapper;
 
+    /**
+     * 商品分页。
+     *
+     * <p>关键字、上架状态、库存状态三个筛选条件全部下推到 SQL，并用 PageHelper
+     * 生成 LIMIT；原实现是 {@code productMapper.list()} 取全量后在内存里过滤分页。
+     */
     public PageResult<Product> page(String keyword, String status,
                                    String stockStatus, int page, int pageSize) {
-        List<Product> products = productMapper.list(MerchantContext.MERCHANT_ID);
+        PageQuery query = PageQuery.of(page, pageSize);
 
-        List<Product> filtered = products.stream()
-                .filter(product -> matchesKeyword(product, keyword))
-                .filter(product -> status == null || status.isBlank()
-                        || status.equals(product.getStatus()))
-                .filter(product -> matchesStockStatus(product, stockStatus))
-                .toList();
+        PageHelper.startPage(query.page(), query.pageSize());
 
-        return PageUtils.page(filtered, page, pageSize);
+        List<Product> products = productMapper.listByFilter(
+                MerchantContext.merchantId(),
+                PageQuery.normalizeKeyword(keyword),
+                status,
+                stockStatus);
+
+        Page<Product> paged = (Page<Product>) products;
+
+        return new PageResult<>(paged.getTotal(), paged.getResult());
     }
 
     public Product getById(String id) {
-        return productMapper.getById(MerchantContext.MERCHANT_ID, id);
+        return productMapper.getById(MerchantContext.merchantId(), id);
     }
 
     public Product create(Product product) {
@@ -42,7 +52,7 @@ public class ProductService {
         String id = IdUtils.next("PRD");
 
         product.setId(id);
-        product.setMerchantId(MerchantContext.MERCHANT_ID);
+        product.setMerchantId(MerchantContext.merchantId());
         product.setSku("SKU" + System.currentTimeMillis());
         product.setSales(0);
         product.setDeleted(false);
@@ -51,7 +61,7 @@ public class ProductService {
 
         productMapper.insert(product);
 
-        return productMapper.getById(MerchantContext.MERCHANT_ID, id);
+        return productMapper.getById(MerchantContext.merchantId(), id);
     }
 
     public Product update(String id, Product product) {
@@ -62,7 +72,7 @@ public class ProductService {
         }
 
         product.setId(id);
-        product.setMerchantId(MerchantContext.MERCHANT_ID);
+        product.setMerchantId(MerchantContext.merchantId());
         product.setSku(existing.getSku());
         product.setSales(existing.getSales());
         product.setDeleted(false);
@@ -86,7 +96,7 @@ public class ProductService {
         }
 
         productMapper.updateStatus(
-                MerchantContext.MERCHANT_ID, id, status, LocalDateTime.now());
+                MerchantContext.merchantId(), id, status, LocalDateTime.now());
 
         return getById(id);
     }
@@ -99,39 +109,13 @@ public class ProductService {
         }
 
         long unfinishedOrderCount = productMapper.countUnfinishedOrdersByProduct(
-                MerchantContext.MERCHANT_ID, id);
+                MerchantContext.merchantId(), id);
 
         if (unfinishedOrderCount > 0) {
             throw new RuntimeException("有该商品订单未完成，暂时无法删除该商品");
         }
 
         // 无未完成订单时物理删除，数据库不再保留该商品
-        productMapper.deleteById(MerchantContext.MERCHANT_ID, id);
-    }
-
-    private boolean matchesKeyword(Product product, String keyword) {
-        if (keyword == null || keyword.isBlank()) {
-            return true;
-        }
-
-        String normalized = keyword.trim().toLowerCase(Locale.ROOT);
-
-        return product.getName() != null
-                && product.getName().toLowerCase(Locale.ROOT).contains(normalized);
-    }
-
-    private boolean matchesStockStatus(Product product, String stockStatus) {
-        if (stockStatus == null || stockStatus.isBlank()) {
-            return true;
-        }
-
-        int stock = product.getStock() == null ? 0 : product.getStock();
-
-        return switch (stockStatus) {
-            case "normal" -> stock >= 10;
-            case "low" -> stock > 0 && stock < 10;
-            case "out" -> stock == 0;
-            default -> true;
-        };
+        productMapper.deleteById(MerchantContext.merchantId(), id);
     }
 }

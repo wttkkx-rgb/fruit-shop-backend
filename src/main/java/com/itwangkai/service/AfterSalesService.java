@@ -1,5 +1,7 @@
 package com.itwangkai.service;
 
+import com.github.pagehelper.Page;
+import com.github.pagehelper.PageHelper;
 import com.itwangkai.common.MerchantContext;
 import com.itwangkai.mapper.AfterSalesMapper;
 import com.itwangkai.mapper.AfterSalesTimelineMapper;
@@ -10,7 +12,7 @@ import com.itwangkai.pojo.AfterSalesTimeline;
 import com.itwangkai.pojo.Order;
 import com.itwangkai.pojo.OrderProduct;
 import com.itwangkai.utils.IdUtils;
-import com.itwangkai.utils.PageUtils;
+import com.itwangkai.utils.PageQuery;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,8 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class AfterSalesService {
@@ -36,49 +39,57 @@ public class AfterSalesService {
     @Autowired
     private OrderProductMapper orderProductMapper;
 
+    /**
+     * 售后分页。
+     *
+     * <p>筛选（含订单号/客户名/商品名模糊匹配）与统计下推 SQL；当前页的订单信息、
+     * 商品行、处理时间线改为批量查询，替代原来逐条售后单三次回查的 N+1。
+     */
     public Map<String, Object> page(String keyword, String afterSalesType,
                                     String status, int page, int pageSize) {
-        List<AfterSales> all = afterSalesMapper.list(MerchantContext.MERCHANT_ID);
+        String merchantId = MerchantContext.merchantId();
+        String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
 
-        List<AfterSales> filtered = all.stream()
-                .filter(item -> matchesKeyword(item, keyword))
-                .filter(item -> afterSalesType == null || afterSalesType.isBlank()
-                        || afterSalesType.equals(item.getAfterSalesType()))
-                .filter(item -> status == null || status.isBlank()
-                        || status.equals(item.getStatus()))
-                .toList();
+        PageQuery query = PageQuery.of(page, pageSize);
+        PageHelper.startPage(query.page(), query.pageSize());
 
-        List<AfterSales> rows = PageUtils.page(filtered, page, pageSize).getRows();
-        rows.forEach(this::assemble);
+        List<AfterSales> rows = afterSalesMapper.listByFilter(
+                merchantId, normalizedKeyword, afterSalesType, status);
+
+        Page<AfterSales> paged = (Page<AfterSales>) rows;
+
+        assembleBatch(paged.getResult());
+
+        Map<String, Object> aggregate = afterSalesMapper.statisticsByFilter(
+                merchantId, normalizedKeyword, afterSalesType, status);
 
         Map<String, Object> statistics = new HashMap<>();
-        statistics.put("total", filtered.size());
-        statistics.put("pendingCount", countByStatus(filtered, "pending"));
-        statistics.put("processingCount",
-                countByStatus(filtered, "processing") + countByStatus(filtered, "approved"));
-        statistics.put("completedCount", countByStatus(filtered, "completed"));
+        statistics.put("total", longValue(aggregate, "total"));
+        statistics.put("pendingCount", longValue(aggregate, "pendingCount"));
+        statistics.put("processingCount", longValue(aggregate, "processingCount"));
+        statistics.put("completedCount", longValue(aggregate, "completedCount"));
 
         return Map.of(
                 "statistics", statistics,
-                "total", (long) filtered.size(),
-                "rows", rows);
+                "total", paged.getTotal(),
+                "rows", paged.getResult());
     }
 
     public AfterSales detail(String id) {
-        AfterSales afterSales = afterSalesMapper.getById(MerchantContext.MERCHANT_ID, id);
+        AfterSales afterSales = afterSalesMapper.getById(MerchantContext.merchantId(), id);
 
         if (afterSales == null) {
             return null;
         }
 
-        assemble(afterSales);
+        assembleBatch(List.of(afterSales));
 
         return afterSales;
     }
 
     @Transactional
     public AfterSales updateStatus(String id, String status, String remark, String operator) {
-        AfterSales afterSales = afterSalesMapper.getById(MerchantContext.MERCHANT_ID, id);
+        AfterSales afterSales = afterSalesMapper.getById(MerchantContext.merchantId(), id);
 
         if (afterSales == null) {
             throw new RuntimeException("售后申请不存在");
@@ -104,7 +115,7 @@ public class AfterSalesService {
         LocalDateTime now = LocalDateTime.now();
 
         afterSalesMapper.updateStatus(
-                MerchantContext.MERCHANT_ID, id, status,
+                MerchantContext.merchantId(), id, status,
                 remark == null ? "" : remark, now);
 
         String title = switch (status) {
@@ -117,7 +128,7 @@ public class AfterSalesService {
 
         AfterSalesTimeline timeline = new AfterSalesTimeline();
         timeline.setId(IdUtils.next("AST"));
-        timeline.setMerchantId(MerchantContext.MERCHANT_ID);
+        timeline.setMerchantId(MerchantContext.merchantId());
         timeline.setAfterSalesId(id);
         timeline.setStatus(status);
         timeline.setTitle(title);
@@ -131,46 +142,67 @@ public class AfterSalesService {
         return detail(id);
     }
 
-    private void assemble(AfterSales afterSales) {
-        Order order = orderMapper.getById(
-                MerchantContext.MERCHANT_ID, afterSales.getOrderId());
-
-        if (order != null) {
-            afterSales.setOrderNo(order.getOrderNo());
-            afterSales.setCustomerName(order.getCustomerName());
-            afterSales.setCustomerPhone(order.getCustomerPhone());
+    /**
+     * 批量补齐订单信息、商品行与处理时间线。
+     */
+    private void assembleBatch(List<AfterSales> items) {
+        if (items.isEmpty()) {
+            return;
         }
 
-        OrderProduct product = orderProductMapper.getById(
-                MerchantContext.MERCHANT_ID, afterSales.getOrderProductId());
+        String merchantId = MerchantContext.merchantId();
 
-        afterSales.setProduct(product);
-        afterSales.setProcessingTimeline(afterSalesTimelineMapper
-                .listByAfterSalesId(MerchantContext.MERCHANT_ID, afterSales.getId()));
+        List<String> orderIds = items.stream()
+                .map(AfterSales::getOrderId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+
+        Map<String, Order> orderById = orderIds.isEmpty()
+                ? Map.of()
+                : orderMapper.listByIds(merchantId, orderIds).stream()
+                        .collect(Collectors.toMap(Order::getId, Function.identity(),
+                                (first, second) -> first));
+
+        List<String> orderProductIds = items.stream()
+                .map(AfterSales::getOrderProductId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+
+        Map<String, OrderProduct> productById = orderProductIds.isEmpty()
+                ? Map.of()
+                : orderProductMapper.listByIds(merchantId, orderProductIds).stream()
+                        .collect(Collectors.toMap(OrderProduct::getId, Function.identity(),
+                                (first, second) -> first));
+
+        List<String> afterSalesIds = items.stream()
+                .map(AfterSales::getId)
+                .toList();
+
+        Map<String, List<AfterSalesTimeline>> timelineByAfterSales =
+                afterSalesTimelineMapper.listByAfterSalesIds(merchantId, afterSalesIds)
+                        .stream()
+                        .collect(Collectors.groupingBy(AfterSalesTimeline::getAfterSalesId));
+
+        items.forEach(item -> {
+            Order order = orderById.get(item.getOrderId());
+
+            if (order != null) {
+                item.setOrderNo(order.getOrderNo());
+                item.setCustomerName(order.getCustomerName());
+                item.setCustomerPhone(order.getCustomerPhone());
+            }
+
+            item.setProduct(productById.get(item.getOrderProductId()));
+            item.setProcessingTimeline(
+                    timelineByAfterSales.getOrDefault(item.getId(), List.of()));
+        });
     }
 
-    private boolean matchesKeyword(AfterSales item, String keyword) {
-        if (keyword == null || keyword.isBlank()) {
-            return true;
-        }
+    private static long longValue(Map<String, Object> row, String key) {
+        Object value = row == null ? null : row.get(key);
 
-        String normalized = keyword.trim().toLowerCase(Locale.ROOT);
-
-        String afterSalesNo = item.getAfterSalesNo() == null ? "" : item.getAfterSalesNo().toLowerCase(Locale.ROOT);
-        String orderNo = item.getOrderNo() == null ? "" : item.getOrderNo().toLowerCase(Locale.ROOT);
-        String customerName = item.getCustomerName() == null ? "" : item.getCustomerName().toLowerCase(Locale.ROOT);
-        String productName = item.getProduct() == null || item.getProduct().getName() == null
-                ? "" : item.getProduct().getName().toLowerCase(Locale.ROOT);
-
-        return afterSalesNo.contains(normalized)
-                || orderNo.contains(normalized)
-                || customerName.contains(normalized)
-                || productName.contains(normalized);
-    }
-
-    private long countByStatus(List<AfterSales> list, String status) {
-        return list.stream()
-                .filter(item -> status.equals(item.getStatus()))
-                .count();
+        return value instanceof Number number ? number.longValue() : 0L;
     }
 }

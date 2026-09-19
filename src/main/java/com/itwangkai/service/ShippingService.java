@@ -10,7 +10,7 @@ import com.itwangkai.pojo.Order;
 import com.itwangkai.pojo.OrderProduct;
 import com.itwangkai.pojo.Shipping;
 import com.itwangkai.utils.IdUtils;
-import com.itwangkai.utils.PageUtils;
+import com.itwangkai.utils.PageQuery;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,8 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -37,53 +37,59 @@ public class ShippingService {
     @Autowired
     private LogisticsTimelineMapper logisticsTimelineMapper;
 
+    /**
+     * 发货列表分页。
+     *
+     * <p>候选集合是「待发货 + 已发货」的订单，筛选与分页全部下推到 SQL；
+     * 当前页的发货单与商品行用两次批量查询补齐，替代原来对每条订单分别
+     * 回查 shipping / logistics_timeline 的 N+1 查询。
+     */
     public Map<String, Object> page(String keyword, String shippingStatus,
                                     int page, int pageSize) {
-        List<Order> shippingOrders = orderMapper.list(MerchantContext.MERCHANT_ID).stream()
-                .filter(order -> "pendingShipment".equals(order.getOrderStatus())
-                        || "shipped".equals(order.getOrderStatus()))
-                .filter(order -> matchesKeyword(order, keyword))
-                .filter(order -> shippingStatus == null || shippingStatus.isBlank()
-                        || shippingStatus.equals(order.getOrderStatus()))
-                .toList();
+        String merchantId = MerchantContext.merchantId();
+        String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
 
-        List<Order> rows = PageUtils.page(shippingOrders, page, pageSize).getRows();
+        PageQuery query = PageQuery.of(page, pageSize);
+
+        List<Order> rows = shippingMapper.pageShippingOrders(
+                merchantId, normalizedKeyword, shippingStatus,
+                query.offset(), query.pageSize());
+
         fillProducts(rows);
-        rows.forEach(this::fillShipping);
+        fillShippingBatch(rows);
 
-        long pendingShipmentCount = shippingOrders.stream()
-                .filter(order -> "pendingShipment".equals(order.getOrderStatus()))
-                .count();
+        Map<String, Object> aggregate = shippingMapper.shippingStatistics(
+                merchantId, normalizedKeyword, shippingStatus);
 
-        long shippedCount = shippingOrders.stream()
-                .filter(order -> "shipped".equals(order.getOrderStatus()))
-                .count();
+        long total = longValue(aggregate, "totalCount");
+        long pendingShipmentCount = longValue(aggregate, "pendingShipmentCount");
+        long shippedCount = longValue(aggregate, "shippedCount");
 
-        int completionRate = shippingOrders.isEmpty()
+        int completionRate = total == 0
                 ? 0
-                : (int) Math.round(shippedCount * 100.0 / shippingOrders.size());
+                : (int) Math.round(shippedCount * 100.0 / total);
 
         Map<String, Object> statistics = new HashMap<>();
-        statistics.put("totalCount", shippingOrders.size());
+        statistics.put("totalCount", total);
         statistics.put("pendingShipmentCount", pendingShipmentCount);
         statistics.put("shippedCount", shippedCount);
         statistics.put("completionRate", completionRate);
 
         return Map.of(
                 "statistics", statistics,
-                "total", (long) shippingOrders.size(),
+                "total", total,
                 "rows", rows);
     }
 
     public Order detail(String id) {
-        Order order = orderMapper.getById(MerchantContext.MERCHANT_ID, id);
+        Order order = orderMapper.getById(MerchantContext.merchantId(), id);
 
         if (order == null) {
             return null;
         }
 
         fillProducts(List.of(order));
-        fillShipping(order);
+        fillShippingBatch(List.of(order));
 
         return order;
     }
@@ -91,7 +97,7 @@ public class ShippingService {
     @Transactional
     public Order ship(String id, String shippingCompany, String trackingNo,
                       String shippingRemark) {
-        Order order = orderMapper.getById(MerchantContext.MERCHANT_ID, id);
+        Order order = orderMapper.getById(MerchantContext.merchantId(), id);
 
         if (order == null) {
             throw new RuntimeException("订单不存在");
@@ -106,7 +112,7 @@ public class ShippingService {
 
         Shipping shipping = new Shipping();
         shipping.setId(shippingId);
-        shipping.setMerchantId(MerchantContext.MERCHANT_ID);
+        shipping.setMerchantId(MerchantContext.merchantId());
         shipping.setOrderId(id);
         shipping.setShippingCompany(shippingCompany);
         shipping.setTrackingNo(trackingNo);
@@ -118,11 +124,11 @@ public class ShippingService {
         shippingMapper.insert(shipping);
 
         orderMapper.updateStatus(
-                MerchantContext.MERCHANT_ID, id, "shipped", now);
+                MerchantContext.merchantId(), id, "shipped", now);
 
         LogisticsTimeline timeline = new LogisticsTimeline();
         timeline.setId(IdUtils.next("LT"));
-        timeline.setMerchantId(MerchantContext.MERCHANT_ID);
+        timeline.setMerchantId(MerchantContext.merchantId());
         timeline.setShippingId(shippingId);
         timeline.setTitle("商家已发货");
         timeline.setDescription(shippingCompany + "，运单号：" + trackingNo);
@@ -144,7 +150,7 @@ public class ShippingService {
                 .toList();
 
         Map<String, List<OrderProduct>> productByOrder = orderProductMapper
-                .listByOrderIds(MerchantContext.MERCHANT_ID, orderIds)
+                .listByOrderIds(MerchantContext.merchantId(), orderIds)
                 .stream()
                 .collect(Collectors.groupingBy(OrderProduct::getOrderId));
 
@@ -152,36 +158,59 @@ public class ShippingService {
                 order.setProducts(productByOrder.getOrDefault(order.getId(), List.of())));
     }
 
-    private void fillShipping(Order order) {
-        Shipping shipping = shippingMapper.getByOrderId(
-                MerchantContext.MERCHANT_ID, order.getId());
-
-        if (shipping == null) {
-            order.setLogisticsTimeline(List.of());
+    /**
+     * 批量补齐发货信息：一次查出发货单，再一次性查出所有物流轨迹。
+     */
+    private void fillShippingBatch(List<Order> orders) {
+        if (orders.isEmpty()) {
             return;
         }
 
-        order.setShippingCompany(shipping.getShippingCompany());
-        order.setTrackingNo(shipping.getTrackingNo());
-        order.setShippingRemark(shipping.getShippingRemark());
-        order.setShippedAt(shipping.getShippedAt());
-        order.setLogisticsTimeline(logisticsTimelineMapper.listByShippingId(
-                MerchantContext.MERCHANT_ID, shipping.getId()));
+        String merchantId = MerchantContext.merchantId();
+        List<String> orderIds = orders.stream()
+                .map(Order::getId)
+                .toList();
+
+        Map<String, Shipping> shippingByOrder = shippingMapper
+                .listByOrderIds(merchantId, orderIds)
+                .stream()
+                .collect(Collectors.toMap(
+                        Shipping::getOrderId,
+                        Function.identity(),
+                        // 同一订单若存在多条发货单，取 id 较大者（后建的发货单）
+                        (first, second) -> first.getId().compareTo(second.getId()) >= 0
+                                ? first : second));
+
+        List<String> shippingIds = shippingByOrder.values().stream()
+                .map(Shipping::getId)
+                .toList();
+
+        Map<String, List<LogisticsTimeline>> timelineByShipping = shippingIds.isEmpty()
+                ? Map.of()
+                : logisticsTimelineMapper.listByShippingIds(merchantId, shippingIds)
+                        .stream()
+                        .collect(Collectors.groupingBy(LogisticsTimeline::getShippingId));
+
+        orders.forEach(order -> {
+            Shipping shipping = shippingByOrder.get(order.getId());
+
+            if (shipping == null) {
+                order.setLogisticsTimeline(List.of());
+                return;
+            }
+
+            order.setShippingCompany(shipping.getShippingCompany());
+            order.setTrackingNo(shipping.getTrackingNo());
+            order.setShippingRemark(shipping.getShippingRemark());
+            order.setShippedAt(shipping.getShippedAt());
+            order.setLogisticsTimeline(
+                    timelineByShipping.getOrDefault(shipping.getId(), List.of()));
+        });
     }
 
-    private boolean matchesKeyword(Order order, String keyword) {
-        if (keyword == null || keyword.isBlank()) {
-            return true;
-        }
+    private static long longValue(Map<String, Object> row, String key) {
+        Object value = row == null ? null : row.get(key);
 
-        String normalized = keyword.trim().toLowerCase(Locale.ROOT);
-
-        String orderNo = order.getOrderNo() == null ? "" : order.getOrderNo().toLowerCase(Locale.ROOT);
-        String customerName = order.getCustomerName() == null ? "" : order.getCustomerName().toLowerCase(Locale.ROOT);
-        String customerPhone = order.getCustomerPhone() == null ? "" : order.getCustomerPhone().toLowerCase(Locale.ROOT);
-
-        return orderNo.contains(normalized)
-                || customerName.contains(normalized)
-                || customerPhone.contains(normalized);
+        return value instanceof Number number ? number.longValue() : 0L;
     }
 }
