@@ -77,31 +77,47 @@ class AiLlmManualVerificationTest {
                         "lowStockCount", 3,
                         "pendingShipmentCount", 5));
 
-        ChatMemoryStore store = new ChatMemoryStore() {
-            @Override
-            public List<dev.langchain4j.data.message.ChatMessage> getMessages(Object memoryId) {
-                return List.of();
-            }
-
-            @Override
-            public void updateMessages(Object memoryId,
-                                       List<dev.langchain4j.data.message.ChatMessage> messages) {
-            }
-
-            @Override
-            public void deleteMessages(Object memoryId) {
-            }
-        };
-
         assistant = AiServices.builder(AiLlmAssistant.class)
                 .chatModel(model)
                 .tools(new AiLlmTools(queryService, mock(AiAnalyticsService.class), proposalMapper))
                 .chatMemoryProvider(id -> MessageWindowChatMemory.builder()
                         .id(id)
                         .maxMessages(20)
-                        .chatMemoryStore(store)
+                        .chatMemoryStore(new InMemoryChatMemoryStore())
                         .build())
                 .build();
+    }
+
+    /**
+     * 进程内记忆存储——<b>必须真正保存框架回写的消息</b>。
+     *
+     * <p>这是一处曾导致真实故障的地方：工具调用循环在每轮推理前都会重新读取完整
+     * 上下文，若 {@code updateMessages} 空实现，第二轮读回空列表，框架会抛
+     * {@code IllegalArgumentException: messages cannot be null or empty}，
+     * 表现为「纯聊天正常、一用工具就崩」。
+     *
+     * <p>生产实现见 {@code AiConfig.HybridChatMemoryStore}（内存 + 数据库冷启动）；
+     * 本测试不需要数据库，用纯内存版本即可。
+     */
+    static class InMemoryChatMemoryStore implements ChatMemoryStore {
+
+        private final java.util.Map<Object, List<dev.langchain4j.data.message.ChatMessage>> store =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        @Override
+        public List<dev.langchain4j.data.message.ChatMessage> getMessages(Object memoryId) {
+            return store.getOrDefault(memoryId, List.of());
+        }
+
+        @Override
+        public void updateMessages(Object memoryId, List<dev.langchain4j.data.message.ChatMessage> messages) {
+            store.put(memoryId, List.copyOf(messages));
+        }
+
+        @Override
+        public void deleteMessages(Object memoryId) {
+            store.remove(memoryId);
+        }
     }
 
     @AfterEach

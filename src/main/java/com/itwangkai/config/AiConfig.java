@@ -16,7 +16,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * <p>AI 助手的显式装配配置。
@@ -90,21 +93,40 @@ public class AiConfig {
     }
 
     /**
-     * 基于已有 {@code ai_message} 表的对话记忆提供者。
+     * 对话记忆提供者：进程内热缓存 + {@code ai_message} 表冷兜底。
      *
-     * <p>框架默认的记忆实现放在内存里，应用重启即丢失，与现有会话历史无法共用。
-     * 这里改为把自研的记忆存储接进去：LangChain4j 负责「何时裁剪、裁剪多少」的
-     * 窗口策略（{@link MessageWindowChatMemory}），落库仍走原有 Mapper。
+     * <p><b>为什么必须用缓存而不是直接读写数据库</b>（这是迁移中最容易踩的坑）：
+     * LangChain4j 的工具调用循环（{@code ToolService.executeInferenceAndToolsLoop}）
+     * 在<b>每一轮</b>推理前都会重新调用 {@code ChatMemoryStore.getMessages()} 拿完整
+     * 对话上下文。它期望的是「自己上一轮写进去的内容，这一轮能原样读回来」。
      *
-     * <p><b>租户隔离</b>：读取时使用 {@link MerchantContext#merchantId()}，
-     * 与业务代码保持同一套约束；{@code sessionId} 在写入前已由上层校验归属。
+     * <p>而这些中间消息里包含 assistant 的 {@code tool_calls} 与 tool 的执行结果，
+     * 属于 OpenAI 协议的<b>结构化消息</b>；{@code ai_message} 表只有扁平的
+     * {@code role/content} 两列，<b>无法表达</b>这种结构。若把存储实现写成
+     * 「读数据库、不写」，则第二轮读出的是空列表，框架直接抛
+     * {@code IllegalArgumentException: messages cannot be null or empty}，
+     * 表现为「纯聊天正常、一用工具就报错」。
+     *
+     * <p>因此策略是：
+     * <ul>
+     *   <li>{@code getMessages}：优先返回内存缓存；缓存缺失时从数据库加载历史对话做冷启动；</li>
+     *   <li>{@code updateMessages}：只更新内存缓存——框架负责窗口裁剪，这里不做业务落库；</li>
+     *   <li>{@code deleteMessages}：同时清缓存，避免会话删除后残留上下文。</li>
+     * </ul>
+     *
+     * <p><b>业务落库不受影响</b>：对商家可见的 user / assistant 消息仍由
+     * {@code AiAssistantService.sendMessage} 显式写入 {@code ai_message} 表，
+     * 与这里的缓存职责完全不重叠，也不会产生重复记录。
+     *
+     * <p><b>租户隔离</b>：冷启动读取时使用 {@link MerchantContext#merchantId()}，
+     * 与业务代码保持同一套约束；缓存键带上商家 ID，防止线程池复用导致跨租户串会话。
      */
     @Bean
     public ChatMemoryProvider chatMemoryProvider(AiMessageMapper aiMessageMapper) {
         return sessionId -> MessageWindowChatMemory.builder()
                 .id(sessionId)
                 .maxMessages(HISTORY_WINDOW_SIZE)
-                .chatMemoryStore(new DbChatMemoryStore(aiMessageMapper))
+                .chatMemoryStore(new HybridChatMemoryStore(aiMessageMapper))
                 .build();
     }
 
@@ -124,38 +146,73 @@ public class AiConfig {
     }
 
     /**
-     * 把 LangChain4j 的记忆读写落到 {@code ai_message} 表。
+     * 混合记忆存储：内存缓存承载工具循环的中间消息，数据库承载历史对话冷启动。
      *
-     * <p>存储的是「模型可见的对话片段」，与业务侧展示的完整消息记录共用同一张表；
-     * 通过 role 区分 user/assistant，时间戳保证顺序稳定。
+     * <p>实现要点与原因见 {@link #chatMemoryProvider} 的注释。
+     *
+     * <p>缓存用 {@link ConcurrentHashMap}，值是不可变列表，天然线程安全。
+     * 缓存条目在会话删除时清理；长期不活跃的会话由数据库冷启动兜底，
+     * 不会因为缓存被回收而丢失历史。
      */
-    static class DbChatMemoryStore implements dev.langchain4j.store.memory.chat.ChatMemoryStore {
+    static class HybridChatMemoryStore implements dev.langchain4j.store.memory.chat.ChatMemoryStore {
+
+        /** 缓存上限，防止会话数量无限增长撑爆内存。超出后按写入顺序淘汰最旧条目。 */
+        private static final int MAX_CACHED_SESSIONS = 200;
 
         private final AiMessageMapper mapper;
 
-        DbChatMemoryStore(AiMessageMapper mapper) {
+        /**
+         * key = 商家ID + ':' + 会话ID，避免不同商家出现同名会话时串数据。
+         * 用 LinkedHashMap 的访问顺序做 LRU 淘汰。
+         */
+        private final Map<String, List<dev.langchain4j.data.message.ChatMessage>> cache =
+                Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(
+                            Map.Entry<String, List<dev.langchain4j.data.message.ChatMessage>> eldest) {
+                        return size() > MAX_CACHED_SESSIONS;
+                    }
+                });
+
+        HybridChatMemoryStore(AiMessageMapper mapper) {
             this.mapper = mapper;
         }
 
         @Override
         public List<dev.langchain4j.data.message.ChatMessage> getMessages(Object memoryId) {
-            String sessionId = String.valueOf(memoryId);
-            List<AiMessage> rows = mapper.listBySessionId(MerchantContext.merchantId(), sessionId);
-            return rows.stream()
-                    .map(DbChatMemoryStore::toChatMessage)
+            String key = cacheKey(memoryId);
+
+            List<dev.langchain4j.data.message.ChatMessage> cached = cache.get(key);
+
+            if (cached != null) {
+                return cached;
+            }
+
+            // 缓存未命中：从 ai_message 表冷启动，加载该会话的历史对话。
+            List<AiMessage> rows = mapper.listBySessionId(MerchantContext.merchantId(), String.valueOf(memoryId));
+            List<dev.langchain4j.data.message.ChatMessage> history = rows.stream()
+                    .map(HybridChatMemoryStore::toChatMessage)
                     .filter(java.util.Objects::nonNull)
                     .toList();
+
+            cache.put(key, history);
+            return history;
         }
 
         @Override
         public void updateMessages(Object memoryId, List<dev.langchain4j.data.message.ChatMessage> messages) {
-            // 消息的持久化由业务层（AiAssistantService）统一负责，避免双写导致重复记录。
-            // 此处仅作占位实现，保持框架接口契约。
+            // 框架在每轮推理后回写「它认为的完整上下文」，其中包含工具调用的结构化消息。
+            // 这里只更新缓存，不回写数据库——原因见 chatMemoryProvider 注释。
+            cache.put(cacheKey(memoryId), List.copyOf(messages));
         }
 
         @Override
         public void deleteMessages(Object memoryId) {
-            // 会话删除由业务层控制（见 AiAssistantService.deleteSession），此处不重复处理。
+            cache.remove(cacheKey(memoryId));
+        }
+
+        private static String cacheKey(Object memoryId) {
+            return MerchantContext.merchantId() + ':' + memoryId;
         }
 
         private static dev.langchain4j.data.message.ChatMessage toChatMessage(AiMessage row) {

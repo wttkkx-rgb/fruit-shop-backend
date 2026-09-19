@@ -63,8 +63,8 @@ if ([string]::IsNullOrWhiteSpace($env:DB_PASSWORD)) {
     Write-Host "提示：DB_PASSWORD 为空，如果数据库账号有密码请检查 .env。" -ForegroundColor Yellow
 }
 
-if ([string]::IsNullOrWhiteSpace($env:DEEPSEEK_API_KEY)) {
-    Write-Host "提示：未配置 DEEPSEEK_API_KEY，AI 助手将运行在离线规则模式。" -ForegroundColor Yellow
+if ([string]::IsNullOrWhiteSpace($env:LLM_API_KEY)) {
+    Write-Host "提示：未配置 LLM_API_KEY，AI 助手将运行在离线规则模式。" -ForegroundColor Yellow
 }
 
 # ---------- 3. 启动 ----------

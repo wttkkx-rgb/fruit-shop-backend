@@ -51,8 +51,8 @@ if [ "${#JWT_SECRET}" -lt 32 ]; then
     exit 1
 fi
 
-if [ -z "${DEEPSEEK_API_KEY:-}" ]; then
-    echo "提示：未配置 DEEPSEEK_API_KEY，AI 助手将运行在离线规则模式。"
+if [ -z "${LLM_API_KEY:-}" ]; then
+    echo "提示：未配置 LLM_API_KEY，AI 助手将运行在离线规则模式。"
 fi
 
 export MAVEN_OPTS="${MAVEN_OPTS:--Dfile.encoding=UTF-8}"
