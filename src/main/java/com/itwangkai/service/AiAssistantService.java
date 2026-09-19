@@ -14,7 +14,10 @@ import com.itwangkai.pojo.AiSession;
 import com.itwangkai.pojo.Order;
 import com.itwangkai.pojo.Product;
 import com.itwangkai.utils.IdUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,11 +31,35 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+/**
+ * <p>AI 经营助手业务服务。
+ *
+ * <p>迁移到 LangChain4j 后，本类的职责收敛为<b>会话与消息的持久化</b>：
+ * <ul>
+ *   <li>会话生命周期：新建 / 列表 / 切换激活 / 删除 / 清空；</li>
+ *   <li>消息落库：用户消息先入库，再调用模型，最后把助手回复入库；</li>
+ *   <li>提案状态回填：把助手消息关联的提案状态补进返回值，供前端渲染按钮；</li>
+ *   <li>降级兜底：模型不可用时退回本地规则分析（{@code AiTopic}）。</li>
+ * </ul>
+ *
+ * <p>原先手写的「组装消息 → 解析 tool_calls → 回填结果 → 再问一轮」编排循环
+ * （{@code AiDeepSeekRouter}，152 行）已由 {@link AiLlmAssistant} 声明式接口 +
+ * LangChain4j 运行时接管；工具调用、多轮循环、参数解析均由框架负责。
+ *
+ * <p><b>唯一需要注意的交接点</b>：写工具生成的提案 ID 藏在工具返回文本里
+ * （见 {@link AiLlmTools#PROPOSAL_ID_PREFIX}），框架不会把它单独暴露出来。
+ * 因此这里在模型返回后从文本中提取一次，写入 {@code actionProposalId}。
+ */
 @Service
 public class AiAssistantService {
 
+    private static final Logger log = LoggerFactory.getLogger(AiAssistantService.class);
+
     private static final String WELCOME_MESSAGE =
             "您好，我是 AI 经营助手。您可以询问销售、订单、库存、客户或售后情况。";
+
+    /** 模型不可用时追加到本地分析结果后的提示语。 */
+    private static final String FALLBACK_NOTICE = "\n\n（大模型服务暂不可用，已使用本地分析）";
 
     @Autowired
     private AiPromptMapper aiPromptMapper;
@@ -44,21 +71,19 @@ public class AiAssistantService {
     private AiAnalyticsService aiAnalyticsService;
 
     @Autowired
-    private DeepSeekClient deepSeekClient;
-
-    @Autowired
-    private AiQueryService aiQueryService;
+    private AiLlmAssistant aiLlmAssistant;
 
     @Autowired
     private AiActionProposalMapper aiActionProposalMapper;
 
-    @org.springframework.beans.factory.annotation.Value("${deepseek.api-key:}")
-    private String deepSeekApiKey;
-
-    @org.springframework.beans.factory.annotation.Value("${deepseek.model:deepseek-v4-flash}")
-    private String deepSeekModel;
-
-    private AiDeepSeekRouter deepSeekRouter;
+    /**
+     * 是否配置了模型 API Key。
+     *
+     * <p>未配置时直接走本地分析，连模型都不调——否则每次对话都要等一轮网络超时
+     * 才降级，商家体验很差。
+     */
+    @Value("${langchain4j.open-ai.chat-model.api-key:}")
+    private String llmApiKey;
 
     /**
      * 自身代理。用于在类内部调用带 {@code @Transactional} 的方法时，仍能走 Spring AOP。
@@ -119,15 +144,6 @@ public class AiAssistantService {
 
         return enrichProposals(aiMessageMapper.listBySessionId(
                 MerchantContext.merchantId(), session.getId()));
-    }
-
-    private AiDeepSeekRouter deepSeekRouter() {
-        if (deepSeekRouter == null) {
-            deepSeekRouter = new AiDeepSeekRouter(deepSeekClient, aiQueryService,
-                    aiActionProposalMapper, aiMessageMapper, deepSeekApiKey, deepSeekModel,
-                    content -> generateReply(content));
-        }
-        return deepSeekRouter;
     }
 
     private List<AiMessage> enrichProposals(List<AiMessage> messages) {
@@ -251,16 +267,14 @@ public class AiAssistantService {
             aiSessionMapper.updateTitle(session.getId(), title, now);
         }
 
-        AiDeepSeekRouter.ReplyOutcome outcome =
-                deepSeekRouter().reply(normalizedContent, session.getId());
-        String reply = outcome.text();
+        AiReplyOutcome outcome = generateReply(normalizedContent, session.getId());
 
         AiMessage assistantMessage = new AiMessage();
         assistantMessage.setId(IdUtils.next("MSG"));
         assistantMessage.setMerchantId(MerchantContext.merchantId());
         assistantMessage.setSessionId(session.getId());
         assistantMessage.setRole("assistant");
-        assistantMessage.setContent(reply);
+        assistantMessage.setContent(outcome.text());
         assistantMessage.setActionProposalId(outcome.actionProposalId());
         assistantMessage.setCreatedAt(now.plusSeconds(2));
 
@@ -359,7 +373,109 @@ public class AiAssistantService {
         aiMessageMapper.insert(welcome);
     }
 
-    private String generateReply(String content) {
+    /** 助手一次回复的结果：正文 + 关联的待确认提案 ID（无提案时为 {@code null}）。 */
+    record AiReplyOutcome(String text, String actionProposalId) {
+    }
+
+    /**
+     * 调用大模型生成回复，失败时降级为本地规则分析。
+     *
+     * <p>三层降级，从快到慢：
+     * <ol>
+     *   <li>未配置 API Key → 直接本地分析，不发网络请求；</li>
+     *   <li>模型调用抛异常（超时、限流、网关错误）→ 记录日志后本地分析；</li>
+     *   <li>模型返回空白内容 → 本地分析。</li>
+     * </ol>
+     *
+     * <p>注意 {@code MerchantContext.setAiSessionId} 必须在调用模型<b>之前</b>写入：
+     * 写工具（{@code propose_*}）依赖它来确定提案归属的会话，而工具运行在模型
+     * 回调的线程里。同时用 try/finally 清理，避免线程池复用导致串会话。
+     */
+    private AiReplyOutcome generateReply(String content, String sessionId) {
+        if (!StringUtils.hasText(llmApiKey)) {
+            log.info("未配置 LLM API Key，使用本地规则分析。sessionId={}", sessionId);
+            return new AiReplyOutcome(localReply(content), null);
+        }
+
+        MerchantContext.setAiSessionId(sessionId);
+        try {
+            String text = aiLlmAssistant.chat(sessionId, content);
+
+            if (!StringUtils.hasText(text)) {
+                log.warn("大模型返回内容为空，降级本地分析。sessionId={}", sessionId);
+                return new AiReplyOutcome(localReply(content) + FALLBACK_NOTICE, null);
+            }
+
+            return new AiReplyOutcome(stripProposalMarker(text), extractProposalId(text));
+        } catch (Exception e) {
+            log.warn("大模型调用失败，降级本地分析。sessionId={} cause={}", sessionId, e.toString());
+            return new AiReplyOutcome(localReply(content) + FALLBACK_NOTICE, null);
+        } finally {
+            MerchantContext.setAiSessionId(null);
+        }
+    }
+
+    /**
+     * 从模型回复中提取提案 ID。
+     *
+     * <p>写工具返回的标记形如 {@code [PROPOSAL_ID:ACTION...] 提案已生成…}。
+     * 提取后写进助手消息的 {@code action_proposal_id}，前端据此渲染确认按钮。
+     * 取<b>最后一个</b>匹配——多轮工具调用时，最终生效的是最后一次提案。
+     */
+    static String extractProposalId(String text) {
+        if (text == null) {
+            return null;
+        }
+
+        int marker = text.lastIndexOf(AiLlmTools.PROPOSAL_ID_PREFIX);
+
+        if (marker < 0) {
+            return null;
+        }
+
+        int start = marker + AiLlmTools.PROPOSAL_ID_PREFIX.length();
+        int end = text.indexOf(']', start);
+
+        if (end <= start) {
+            return null;
+        }
+
+        String id = text.substring(start, end).trim();
+
+        return id.isEmpty() ? null : id;
+    }
+
+    /**
+     * 去掉回复正文里的提案标记，避免把内部 ID 裸露给商家看到。
+     *
+     * <p>模型有时会把工具返回原文照抄进回复，所以这里统一清理一次。
+     */
+    static String stripProposalMarker(String text) {
+        if (text == null) {
+            return null;
+        }
+
+        int marker = text.indexOf(AiLlmTools.PROPOSAL_ID_PREFIX);
+
+        if (marker < 0) {
+            return text;
+        }
+
+        int end = text.indexOf(']', marker + AiLlmTools.PROPOSAL_ID_PREFIX.length());
+        String cleaned = end < 0
+                ? text.substring(0, marker)
+                : text.substring(0, marker) + text.substring(end + 1);
+
+        return cleaned.replaceAll("\\s+\\n", "\n").trim();
+    }
+
+    /**
+     * 本地规则分析——模型不可用时的兜底。
+     *
+     * <p>保留迁移前的行为：先用 {@link AiTopic} 归类问题，再调用对应分析引擎，
+     * 最后格式化为 Markdown。
+     */
+    private String localReply(String content) {
         AiTopic topic = AiTopic.classify(content);
         Map<String, Object> result = switch (topic) {
             case TODAY_OVERVIEW -> aiAnalyticsService.todayOverview();

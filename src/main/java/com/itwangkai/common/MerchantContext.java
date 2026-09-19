@@ -40,6 +40,16 @@ public final class MerchantContext {
 
     private static final ThreadLocal<String> USER_ID_HOLDER = new ThreadLocal<>();
 
+    /**
+     * 当前对话所归属的 AI 会话 ID。
+     *
+     * <p>AI 工具在生成写操作提案时需要知道「这条提案属于哪个会话」。若把 sessionId
+     * 做成 {@code @Tool} 参数交给模型填写，模型就有机会伪造归属会话，跨会话写入
+     * 提案记录。因此改由 {@code AiAssistantService.sendMessage} 在发起模型调用前
+     * 写入本上下文，工具侧只读不写。
+     */
+    private static final ThreadLocal<String> AI_SESSION_ID_HOLDER = new ThreadLocal<>();
+
     private MerchantContext() {
     }
 
@@ -115,6 +125,28 @@ public final class MerchantContext {
     }
 
     /**
+     * 写入当前对话的 AI 会话 ID，由 {@code AiAssistantService} 在调用模型前设置。
+     *
+     * <p>与商家/用户上下文一样是请求级的，请求结束必须调用 {@link #clear()}。
+     */
+    public static void setAiSessionId(String sessionId) {
+        if (StringUtils.hasText(sessionId)) {
+            AI_SESSION_ID_HOLDER.set(sessionId);
+        } else {
+            AI_SESSION_ID_HOLDER.remove();
+        }
+    }
+
+    /**
+     * 当前对话的 AI 会话 ID，供写工具在生成提案时记录归属。
+     *
+     * <p>未设置时返回 {@code null}——写工具会因此报错，而不是把提案挂到错误会话下。
+     */
+    public static String aiSessionId() {
+        return AI_SESSION_ID_HOLDER.get();
+    }
+
+    /**
      * 当前操作人名称，用于库存变动记录、售后时间线等审计字段。
      */
     public static String operatorName() {
@@ -163,5 +195,6 @@ public final class MerchantContext {
         MERCHANT_ID_HOLDER.remove();
         OPERATOR_NAME_HOLDER.remove();
         USER_ID_HOLDER.remove();
+        AI_SESSION_ID_HOLDER.remove();
     }
 }

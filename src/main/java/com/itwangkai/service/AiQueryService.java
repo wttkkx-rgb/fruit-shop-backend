@@ -43,9 +43,32 @@ public class AiQueryService {
         this.analyticsService = analyticsService;
     }
 
+    /**
+     * 执行只读工具并返回 JSON 字符串。
+     *
+     * <p>保留此方法兼容既有调用点。迁移到 LangChain4j 后新的调用链走
+     * {@link #queryData(String, Map)}——由 {@code AiLlmTools} 拿到结构化对象后统一
+     * 序列化，避免「先序列化再被外层反序列化」的二次转换。
+     */
     public String query(String toolName, Map<String, Object> args) {
         try {
-            Object data = switch (toolName) {
+            return objectMapper.writeValueAsString(queryData(toolName, args));
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("只读工具执行失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 执行只读工具，返回<b>结构化对象</b>（未序列化）。
+     *
+     * <p>返回类型是 {@code Object}，因为各工具的数据形状本就不同：概览是
+     * {@code Map}，列表类工具返回 {@code List<Map>}，统一交给调用方决定如何序列化。
+     */
+    public Object queryData(String toolName, Map<String, Object> args) {
+        try {
+            return switch (toolName) {
                 case "query_overview" -> analyticsService.todayOverview();
                 case "query_inventory" -> inventory(args);
                 case "query_hot_products" -> analyticsService.hotProducts();
@@ -56,7 +79,6 @@ public class AiQueryService {
                 case "query_logistics" -> analyticsService.logisticsRisk();
                 default -> throw new IllegalArgumentException("未知只读工具: " + toolName);
             };
-            return objectMapper.writeValueAsString(data);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
