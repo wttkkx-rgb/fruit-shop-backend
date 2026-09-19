@@ -1,0 +1,41 @@
+# ============================================================
+# 本地配置模板 —— 供 IDEA 直接点「运行」按钮时使用
+#
+# 用法：把本文件复制为同目录下的 application-local.properties
+#       （去掉 .example 后缀），然后填入真实值。
+#
+# 为什么需要它：IDE 直接运行时不会经过 scripts/start-backend.*，
+#              因此 .env 里的环境变量不会被加载。
+#
+# 该文件已被 .gitignore 忽略，真实值不会进入版本库。
+# ============================================================
+
+# ---------- 数据库 ----------
+# 留空表示 MySQL root 无密码
+spring.datasource.password=
+
+# ---------- JWT（必填，至少 32 字符）----------
+# 生成方式：openssl rand -base64 48
+# 或 PowerShell：
+#   $b = New-Object byte[] 48
+#   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+#   [Convert]::ToBase64String($b)
+jwt.secret=
+
+# ---------- 阿里云 OSS（图片上传，可选）----------
+# 全部留空仅影响商品图片上传，其余功能不受影响
+aliyun.oss.endpoint=
+aliyun.oss.access-key-id=
+aliyun.oss.access-key-secret=
+aliyun.oss.bucket-name=
+aliyun.oss.url-prefix=
+
+# ---------- 大模型（AI 助手在线模式，可选）----------
+# 留空时 AI 助手自动降级为本地规则分析引擎，功能仍可完整使用
+# Key 申请：https://bailian.console.aliyun.com/
+langchain4j.open-ai.chat-model.api-key=
+langchain4j.open-ai.chat-model.base-url=https://dashscope.aliyuncs.com/compatible-mode/v1
+langchain4j.open-ai.chat-model.model-name=qwen-plus
+langchain4j.open-ai.chat-model.max-tokens=4096
+langchain4j.open-ai.chat-model.temperature=0.3
+langchain4j.open-ai.chat-model.timeout=60s
