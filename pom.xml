@@ -29,7 +29,22 @@
     <properties>
         <java.version>25</java.version>
         <jjwt.version>0.13.0</jjwt.version>
+        <!-- LangChain4j 核心库为 GA 版 1.19.0；Spring Boot starter 走独立的 beta 版本线 -->
+        <langchain4j.version>1.19.0</langchain4j.version>
+        <langchain4j.starter.version>1.19.0-beta29</langchain4j.starter.version>
     </properties>
+    <dependencyManagement>
+        <dependencies>
+            <!-- 统一管理 LangChain4j 各模块版本，核心模块可省略 <version> -->
+            <dependency>
+                <groupId>dev.langchain4j</groupId>
+                <artifactId>langchain4j-bom</artifactId>
+                <version>${langchain4j.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
     <dependencies>
 
         <dependency>
@@ -97,6 +112,32 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <!-- ==================== AI 助手（LangChain4j） ==================== -->
+        <!-- OpenAI 兼容协议客户端：DeepSeek / 通义千问（兼容模式）均走此协议 -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-open-ai</artifactId>
+        </dependency>
+        <!-- 核心库：@AiService / @Tool / ChatMemory 等声明式能力 -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j</artifactId>
+        </dependency>
+        <!--
+          Spring Boot 4 专用 starter —— 注意 artifactId 必须带 “4” 后缀！
+          langchain4j-xxx-spring-boot-starter 是 Spring Boot 3 专用，用错会启动失败。
+        -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-open-ai-spring-boot4-starter</artifactId>
+            <version>${langchain4j.starter.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-spring-boot4-starter</artifactId>
+            <version>${langchain4j.starter.version}</version>
         </dependency>
     </dependencies>
 
