@@ -5,7 +5,9 @@
 #     -e DB_URL="jdbc:mysql://host.docker.internal:3306/ai_fruit_store" \
 #     -e DB_USERNAME=root -e DB_PASSWORD=*** \
 #     -e JWT_SECRET="<至少 32 字节的随机串>" \
-#     -e DEEPSEEK_API_KEY=*** \
+#     -e LLM_API_KEY=sk-*** \
+#     -e LLM_BASE_URL=https://api.deepseek.com/v1 \
+#     -e LLM_MODEL=deepseek-flash \
 #     fruit-shop-backend:latest
 
 # ---------- Stage 1: 构建 ----------

@@ -32,10 +32,11 @@ aliyun.oss.url-prefix=
 
 # ---------- 大模型（AI 助手在线模式，可选）----------
 # 留空时 AI 助手自动降级为本地规则分析引擎，功能仍可完整使用
-# Key 申请：https://bailian.console.aliyun.com/
+# Key 申请：https://platform.deepseek.com/
+# 可选模型：deepseek-flash（快/省，默认）/ deepseek-v4-pro（慢/强）
 langchain4j.open-ai.chat-model.api-key=
-langchain4j.open-ai.chat-model.base-url=https://dashscope.aliyuncs.com/compatible-mode/v1
-langchain4j.open-ai.chat-model.model-name=qwen-plus
+langchain4j.open-ai.chat-model.base-url=https://api.deepseek.com/v1
+langchain4j.open-ai.chat-model.model-name=deepseek-flash
 langchain4j.open-ai.chat-model.max-tokens=4096
 langchain4j.open-ai.chat-model.temperature=0.3
 langchain4j.open-ai.chat-model.timeout=60s
