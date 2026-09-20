@@ -50,6 +50,24 @@ public final class MerchantContext {
      */
     private static final ThreadLocal<String> AI_SESSION_ID_HOLDER = new ThreadLocal<>();
 
+    /**
+     * 本轮对话中最后一次写操作生成的提案 ID。
+     *
+     * <p><b>为什么需要这个上下文</b>：写工具（{@code propose_*}）运行在模型回调的
+     * 线程里，它生成的提案 ID 原本只能通过「工具返回文本」传回上层——而上层能拿到的
+     * 是<b>模型加工后</b>的回复。模型经常把工具返回改写成自然语言（例如
+     * 「已为你生成待确认操作」），把内部的 {@code [PROPOSAL_ID:…]} 标记丢掉，
+     * 导致提案虽然落库却无法回填到消息上，前端因此渲染不出「确认执行」按钮，
+     * 提案永远卡在 pending。
+     *
+     * <p>把它放进 {@link ThreadLocal} 后，上层可以在模型返回后<b>确定性</b>地取到
+     * 提案 ID，不再依赖模型是否愿意原样回抄一段内部标记。
+     *
+     * <p>与其它上下文一样是请求级的：{@code AiAssistantService} 在发起模型调用前
+     * 清空、调用后读取，由拦截器在请求结束时统一 {@link #clear()}。
+     */
+    private static final ThreadLocal<String> AI_PROPOSAL_ID_HOLDER = new ThreadLocal<>();
+
     private MerchantContext() {
     }
 
@@ -147,6 +165,35 @@ public final class MerchantContext {
     }
 
     /**
+     * 记录本轮对话生成的提案 ID，由写工具在落库成功后调用。
+     *
+     * <p>只保留<b>最后一次</b>写入的值：多轮工具调用时，最终生效的是最后一次提案，
+     * 这与原先「从文本里取最后一个标记」的语义一致。
+     */
+    public static void setAiProposalId(String proposalId) {
+        if (StringUtils.hasText(proposalId)) {
+            AI_PROPOSAL_ID_HOLDER.set(proposalId);
+        }
+    }
+
+    /**
+     * 读取本轮对话生成的提案 ID；没有提案时返回 {@code null}。
+     */
+    public static String aiProposalId() {
+        return AI_PROPOSAL_ID_HOLDER.get();
+    }
+
+    /**
+     * 清空本轮提案记录，由 {@code AiAssistantService} 在发起模型调用<b>之前</b>调用。
+     *
+     * <p>必须先清空：线程池会复用线程，若不清空则上一次请求残留的提案 ID 会被
+     * 误当成这一次的结果回填，导致消息挂上不相干的提案。
+     */
+    public static void clearAiProposalId() {
+        AI_PROPOSAL_ID_HOLDER.remove();
+    }
+
+    /**
      * 当前操作人名称，用于库存变动记录、售后时间线等审计字段。
      */
     public static String operatorName() {
@@ -196,5 +243,6 @@ public final class MerchantContext {
         OPERATOR_NAME_HOLDER.remove();
         USER_ID_HOLDER.remove();
         AI_SESSION_ID_HOLDER.remove();
+        AI_PROPOSAL_ID_HOLDER.remove();
     }
 }

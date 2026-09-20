@@ -159,16 +159,39 @@ public class AiAssistantService {
         return messages;
     }
 
+    /**
+     * 新建会话并置为当前激活会话。
+     *
+     * <p><b>为什么第一件事是锁 user 行</b>（与 {@link #lockUserThenSession} 同一约定）：
+     * <ol>
+     *   <li>{@code insert ai_session} 时，{@code created_by_user_id} 的外键
+     *       {@code fk_ai_session_user} 会让 InnoDB 对 <b>user 行加 S 锁</b>；</li>
+     *   <li>末尾 {@code setActive} 执行 {@code update user ...}，
+     *       要把它<b>升级为 X 锁</b>。</li>
+     * </ol>
+     * 两个并发建会话的请求就会双双「持 S 等 X」互相死锁 —— 与
+     * {@code sendMessage} 曾经踩的坑完全同型，只是这次换成了 user 表。
+     *
+     * <p>先 {@code SELECT ... FOR UPDATE} 拿 X 锁，把升级消灭在起点。
+     * 注意本方法会被 {@code self()} 从已持锁的事务里调用（如
+     * {@link #getOrCreateActiveSession}），此时是同事务重入加锁，不会自锁。
+     */
     @Transactional
     public AiSession createSession(String title) {
         LocalDateTime now = LocalDateTime.now();
         String sessionId = IdUtils.next("SESSION");
         String merchantId = MerchantContext.merchantId();
+        String userId = MerchantContext.userId();
+
+        // 顺序约定：先锁 user 行，再碰 ai_session（全项目统一，不可颠倒）。
+        if (StringUtils.hasText(userId)) {
+            aiSessionMapper.lockUserId(userId);
+        }
 
         AiSession session = new AiSession();
         session.setId(sessionId);
         session.setMerchantId(merchantId);
-        session.setCreatedByUserId(MerchantContext.userId());
+        session.setCreatedByUserId(userId);
         session.setTitle(title == null || title.isBlank() ? "新会话" : title);
         session.setCreatedAt(now);
         session.setUpdateTime(now);
@@ -178,8 +201,6 @@ public class AiAssistantService {
         insertWelcomeMessage(sessionId, now);
 
         // 新建的会话即成为当前激活会话
-        String userId = MerchantContext.userId();
-
         if (StringUtils.hasText(userId)) {
             aiSessionMapper.setActive(merchantId, userId, sessionId);
         }
@@ -218,6 +239,11 @@ public class AiAssistantService {
             throw new RuntimeException("会话不存在");
         }
 
+        // 先拿 X 锁：本方法末尾要 touch 该行，且 setActive 会更新 user 行。
+        // 用统一的 lockUserThenSession 保证顺序恒为 user → ai_session，
+        // 与 sendMessage 交错时不会互相等待。
+        lockUserThenSession(id);
+
         // 切换激活会话：写入 user.active_ai_session_id，而不是只更新 update_time。
         // 原实现只 touch 时间戳，靠「最新时间」间接表示激活，一旦会话因发消息
         // 被 touch，激活目标就会被悄悄改变。
@@ -232,7 +258,20 @@ public class AiAssistantService {
         return detail(id);
     }
 
-    @Transactional
+    /**
+     * <p><b>为什么不做整体 {@code @Transactional}</b>（这是并发性能的关键）：
+     * 一次模型调用要 4–6 秒（多轮工具调用时更久）。若把它包在事务里，
+     * 事务会独占 {@code user} 行的 X 锁整整这几秒，同一用户的并发请求只能串行排队
+     * ——实测 4 个并发请求最慢要 34.6 秒。
+     *
+     * <p>因此拆成「短事务写 + 无事务调模型 + 短事务写」三段：锁只在毫秒级持有，
+     * 模型调用期间不占用任何数据库资源。两条写路径各自仍是原子的，
+     * 且都以同样的 user → ai_session 顺序加锁。
+     *
+     * <p>代价：若模型调用期间会话被删除，第二段写入会失败并抛出异常，
+     * 用户消息已经落库——这属于罕见竞态，且失败后前端会提示重试，
+     * 远优于让所有并发请求排 30 秒队。
+     */
     public List<AiMessage> sendMessage(String content) {
         String normalizedContent = content == null ? "" : content.trim();
 
@@ -240,13 +279,37 @@ public class AiAssistantService {
             throw new RuntimeException("消息内容不能为空");
         }
 
-        AiSession session = getOrCreateActiveSession();
+        // 第一段：短事务——锁定会话、写入用户消息。
+        String sessionId = self().beginUserTurn(normalizedContent);
+
+        // 中间段：不持有任何数据库锁，调用模型（可能耗时数秒）。
+        AiReplyOutcome outcome = generateReply(normalizedContent, sessionId);
+
+        // 第二段：短事务——写入助手回复并刷新会话时间。
+        self().finishAssistantTurn(sessionId, outcome);
+
+        return enrichProposals(aiMessageMapper.listBySessionId(
+                MerchantContext.merchantId(), sessionId));
+    }
+
+    /**
+     * 第一段写路径：取/建激活会话，写入用户消息，必要时更新标题。
+     *
+     * <p>必须经 {@code self()} 调用才能让 {@code @Transactional} 生效。
+     *
+     * @return 本次消息所属的会话 ID
+     */
+    @Transactional
+    String beginUserTurn(String normalizedContent) {
+        // 关键：在写任何子表之前，按「user → ai_session」顺序取 X 锁。
+        // 这里交给 getOrCreateActiveSession(true) 一并完成 —— 因为激活会话 ID
+        // 本身存在 user 行里，必须在持 user 锁的状态下读取，否则会锁错对象。
+        AiSession session = getOrCreateActiveSession(true);
         LocalDateTime now = LocalDateTime.now();
 
-        List<AiMessage> existingMessages = aiMessageMapper.listBySessionId(
-                MerchantContext.merchantId(), session.getId());
-
-        boolean firstUserMessage = existingMessages.stream()
+        boolean firstUserMessage = aiMessageMapper
+                .listBySessionId(MerchantContext.merchantId(), session.getId())
+                .stream()
                 .noneMatch(message -> "user".equals(message.getRole()));
 
         AiMessage userMessage = new AiMessage();
@@ -267,28 +330,39 @@ public class AiAssistantService {
             aiSessionMapper.updateTitle(session.getId(), title, now);
         }
 
-        AiReplyOutcome outcome = generateReply(normalizedContent, session.getId());
+        return session.getId();
+    }
+
+    /**
+     * 第二段写路径：写入助手回复并刷新会话时间。
+     *
+     * <p>与 {@link #beginUserTurn} 使用同一套 user → ai_session 加锁顺序，
+     * 因此两条路径并发交错时不会死锁。
+     */
+    @Transactional
+    void finishAssistantTurn(String sessionId, AiReplyOutcome outcome) {
+        lockUserThenSession(sessionId);
+
+        LocalDateTime createdAt = LocalDateTime.now();
 
         AiMessage assistantMessage = new AiMessage();
         assistantMessage.setId(IdUtils.next("MSG"));
         assistantMessage.setMerchantId(MerchantContext.merchantId());
-        assistantMessage.setSessionId(session.getId());
+        assistantMessage.setSessionId(sessionId);
         assistantMessage.setRole("assistant");
         assistantMessage.setContent(outcome.text());
         assistantMessage.setActionProposalId(outcome.actionProposalId());
-        assistantMessage.setCreatedAt(now.plusSeconds(2));
+        assistantMessage.setCreatedAt(createdAt);
 
         aiMessageMapper.insert(assistantMessage);
 
-        aiSessionMapper.touch(session.getId(), assistantMessage.getCreatedAt());
-
-        return enrichProposals(aiMessageMapper.listBySessionId(
-                MerchantContext.merchantId(), session.getId()));
+        aiSessionMapper.touch(sessionId, createdAt);
     }
 
     @Transactional
     public List<AiMessage> clear() {
-        AiSession session = getOrCreateActiveSession();
+        // 同 sendMessage：必须带着锁拿到会话，且锁顺序为 user → ai_session。
+        AiSession session = getOrCreateActiveSession(true);
         LocalDateTime now = LocalDateTime.now();
 
         aiMessageMapper.deleteBySessionId(MerchantContext.merchantId(), session.getId());
@@ -303,6 +377,14 @@ public class AiAssistantService {
 
     @Transactional
     public List<AiSession> deleteSession(String id) {
+        // 先占住 user 行与会话行（顺序 user → ai_session）：后面要删它的子记录
+        // （消息/提案）再删它本身，统一在这套 X 锁保护下进行，避免与并发写消息互相等待。
+        AiSession existing = aiSessionMapper.getById(MerchantContext.merchantId(), id);
+
+        if (existing != null) {
+            lockUserThenSession(id);
+        }
+
         aiMessageMapper.deleteBySessionId(MerchantContext.merchantId(), id);
         aiActionProposalMapper.deleteBySession(MerchantContext.merchantId(), id);
         aiSessionMapper.deleteById(MerchantContext.merchantId(), id);
@@ -341,13 +423,54 @@ public class AiAssistantService {
      * 不在同一事务内，失败时会留下没有欢迎语的空会话。
      */
     private AiSession getOrCreateActiveSession() {
+        return getOrCreateActiveSession(false);
+    }
+
+    /**
+     * 取当前激活会话，可选地在返回前对 {@code user} + {@code ai_session} 行加排他锁。
+     *
+     * <p>激活目标以 {@code user.active_ai_session_id} 为准（见 01_schema.sql），
+     * 为空时回退到该商家最新创建的会话；两者都没有则新建。
+     *
+     * <p><b>为什么锁必须在这个方法里做</b>（这是死锁修复的关键）：
+     * 会话的选定依赖 {@code user.active_ai_session_id} 这个<b>易变</b>字段。
+     * 若先无锁地选出会话 A，再去加锁，另一个并发请求可能已把激活会话改成 B
+     * —— 于是两个事务锁住了不同的行，锁顺序约定形同虚设。
+     * 因此必须「先锁 user 行、在持锁状态下读激活 ID、再锁对应会话行」。
+     *
+     * <p>{@code lock=true} 时事务内已持有 X 锁，调用方不得再自行加锁
+     * （InnoDB 同事务重复加同类锁是可重入的，但重复调用会多一次往返）。
+     *
+     * <p>注意这里不能直接写 {@code createSession("新会话")}：同类内部调用不走
+     * Spring 代理，内部的 {@code @Transactional} 会静默失效，会话与欢迎语将
+     * 不在同一事务内，失败时会留下没有欢迎语的空会话。
+     *
+     * @param lock 是否在返回前对相关行加 X 锁（写路径应为 {@code true}）
+     */
+    private AiSession getOrCreateActiveSession(boolean lock) {
         String merchantId = MerchantContext.merchantId();
         String userId = MerchantContext.userId();
+        boolean hasUser = StringUtils.hasText(userId);
 
-        if (StringUtils.hasText(userId)) {
-            AiSession active = aiSessionMapper.getActive(merchantId, userId);
+        // 顺序约定：先 user 行，再 ai_session 行（全项目统一，不可颠倒）。
+        // 持锁后再读激活 ID，避免「读到的 A」与「将要锁的 B」不一致。
+        String activeId = null;
+
+        if (hasUser && lock) {
+            activeId = aiSessionMapper.lockUserId(userId);
+        }
+
+        if (hasUser) {
+            AiSession active = StringUtils.hasText(activeId)
+                    // 用持锁时读到的 ID 直取，确保与加锁对象一致
+                    ? aiSessionMapper.getById(merchantId, activeId)
+                    : aiSessionMapper.getActive(merchantId, userId);
 
             if (active != null) {
+                if (lock) {
+                    aiSessionMapper.lockById(active.getId());
+                }
+
                 return active;
             }
         }
@@ -355,10 +478,31 @@ public class AiAssistantService {
         AiSession latest = aiSessionMapper.getLatest(merchantId);
 
         if (latest != null) {
+            if (lock) {
+                aiSessionMapper.lockById(latest.getId());
+            }
+
             return latest;
         }
 
         return self().createSession("新会话");
+    }
+
+    /**
+     * 对「用户行 + 会话行」按统一顺序加排他锁。
+     *
+     * <p>用于已知会话 ID、但要自行完成加锁的写路径（清空、删除、切换激活）。
+     * 顺序恒为 <b>user → ai_session</b>，与 {@link #getOrCreateActiveSession(boolean)}
+     * 保持一致 —— 这是全项目唯一的加锁顺序约定，新增写路径必须遵守。
+     */
+    private void lockUserThenSession(String sessionId) {
+        String userId = MerchantContext.userId();
+
+        if (StringUtils.hasText(userId)) {
+            aiSessionMapper.lockUserId(userId);
+        }
+
+        aiSessionMapper.lockById(sessionId);
     }
 
     private void insertWelcomeMessage(String sessionId, LocalDateTime time) {
@@ -398,6 +542,10 @@ public class AiAssistantService {
         }
 
         MerchantContext.setAiSessionId(sessionId);
+
+        // 必须先清空：线程池会复用线程，残留的上次提案 ID 会被误挂到本次消息上。
+        MerchantContext.clearAiProposalId();
+
         try {
             String text = aiLlmAssistant.chat(sessionId, content);
 
@@ -406,12 +554,21 @@ public class AiAssistantService {
                 return new AiReplyOutcome(localReply(content) + FALLBACK_NOTICE, null);
             }
 
-            return new AiReplyOutcome(stripProposalMarker(text), extractProposalId(text));
+            // 优先取上下文里的提案 ID（写工具落库时写入，确定性可靠）；
+            // 文本解析仅作兼容兜底：老版本或模型恰好原样回抄标记时仍能识别。
+            String proposalId = MerchantContext.aiProposalId();
+
+            if (proposalId == null) {
+                proposalId = extractProposalId(text);
+            }
+
+            return new AiReplyOutcome(stripProposalMarker(text), proposalId);
         } catch (Exception e) {
             log.warn("大模型调用失败，降级本地分析。sessionId={} cause={}", sessionId, e.toString());
             return new AiReplyOutcome(localReply(content) + FALLBACK_NOTICE, null);
         } finally {
             MerchantContext.setAiSessionId(null);
+            MerchantContext.clearAiProposalId();
         }
     }
 
@@ -476,6 +633,12 @@ public class AiAssistantService {
      * 最后格式化为 Markdown。
      */
     private String localReply(String content) {
+        // 纯寒暄先处理：否则「你好，今天怎么样」会被 TODAY_OVERVIEW 的
+        // 「今天」关键词命中，回一份概览表，看起来像没听懂用户的话。
+        if (AiTopic.isGreeting(content)) {
+            return localGreetingReply();
+        }
+
         AiTopic topic = AiTopic.classify(content);
         Map<String, Object> result = switch (topic) {
             case TODAY_OVERVIEW -> aiAnalyticsService.todayOverview();
@@ -505,6 +668,28 @@ public class AiAssistantService {
             reply += "\n\n您可以点击左侧推荐问题，或直接询问：库存、热销、售后、会员、物流、日报等。";
         }
         return reply;
+    }
+
+    /**
+     * 离线模式下的寒暄回复。
+     *
+     * <p>直接给出「我是谁 + 能做什么 + 怎么问」三件事，并附上可直接点击的示例问题，
+     * 而不是硬塞一份经营概览表。
+     */
+    private String localGreetingReply() {
+        return "您好，我是您的 AI 经营助手。\n\n"
+                + "我可以基于店铺真实数据帮您做这些事：\n"
+                + "- 看经营情况：今日概览、经营日报、明日重点\n"
+                + "- 管商品库存：库存预警、补货计划、滞销分析、毛利机会\n"
+                + "- 管订单售后：待发货订单、物流风险、售后处理\n"
+                + "- 管客户会员：复购分析、客户流失、会员运营\n\n"
+                + "您可以直接问我，例如：\n"
+                + "- 今天经营情况怎么样？\n"
+                + "- 哪些商品库存不足？\n"
+                + "- 近 7 天热销商品排行\n"
+                + "- 有哪些待发货订单？\n\n"
+                + "需要调整库存、价格或处理售后时，我会先生成待确认操作，"
+                + "由您确认后才会真正执行。";
     }
 
     /** 将分析引擎的结构化结果格式化为 Markdown 文本。 */

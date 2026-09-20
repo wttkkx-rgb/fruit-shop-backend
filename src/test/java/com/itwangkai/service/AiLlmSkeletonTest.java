@@ -61,6 +61,7 @@ class AiLlmSkeletonTest {
                 "dev.langchain4j.http.client.jdk.JdkHttpClientBuilderFactory");
         MerchantContext.set(TEST_MERCHANT, "tester", "USER_TEST");
         MerchantContext.setAiSessionId(TEST_SESSION);
+        MerchantContext.clearAiProposalId();
     }
 
     @AfterEach
@@ -165,9 +166,68 @@ class AiLlmSkeletonTest {
                 "工具返回必须包含 PROPOSAL_ID_PREFIX 标记");
     }
 
+    /**
+     * 回归测试：提案 ID 必须通过 {@link MerchantContext} 确定性回传，
+     * 不能只依赖「模型把标记原样抄回回复」。
+     *
+     * <p>线上真实故障：模型把工具返回改写成「我已生成待确认操作：…」，
+     * 丢掉了 {@code [PROPOSAL_ID:…]} 标记，{@code extractProposalId} 返回 null，
+     * 提案落库却无法回填到消息上，前端渲染不出确认按钮，提案永久卡在 pending。
+     */
     @Test
-    void 写工具缺少会话上下文时拒绝生成提案() {
-        MerchantContext.setAiSessionId(null);
+    void 写工具必须把提案ID写入上下文_不依赖模型回抄标记() {
+        AiActionProposalMapper proposalMapper = mock(AiActionProposalMapper.class);
+
+        MerchantContext.clearAiProposalId();
+        assertNull(MerchantContext.aiProposalId(), "调用前不应有残留提案 ID");
+
+        toolsWithMocks(proposalMapper).proposeUpdateProductPrice("PRD0016", 36.0);
+
+        ArgumentCaptor<AiActionProposal> captor = ArgumentCaptor.forClass(AiActionProposal.class);
+        verify(proposalMapper).insert(captor.capture());
+
+        String fromContext = MerchantContext.aiProposalId();
+
+        assertNotNull(fromContext, "写工具必须把提案 ID 写进 MerchantContext");
+        assertEquals(captor.getValue().getId(), fromContext,
+                "上下文里的提案 ID 必须与落库的提案一致");
+
+        // 关键点：即使模型完全没有回抄任何标记，上层也能拿到提案 ID
+        assertNull(AiAssistantService.extractProposalId("我已生成待确认操作，请确认。"),
+                "本用例的前提是模型回复里没有任何标记");
+    }
+
+    @Test
+    void 清空提案上下文后必须返回null_防线程池残留串提案() {
+        MerchantContext.setAiProposalId("ACTION_STALE");
+        assertNotNull(MerchantContext.aiProposalId());
+
+        MerchantContext.clearAiProposalId();
+
+        assertNull(MerchantContext.aiProposalId(),
+                "未清空会导致上一请求的提案被误挂到本次消息上");
+    }
+
+    @Test
+    void 多次写工具时上下文保留最后一次提案ID() {
+        AiActionProposalMapper proposalMapper = mock(AiActionProposalMapper.class);
+        AiLlmTools tools = toolsWithMocks(proposalMapper);
+
+        MerchantContext.clearAiProposalId();
+        tools.proposeUpdateStock("P1", 50, null);
+        String first = MerchantContext.aiProposalId();
+        tools.proposeUpdateProductPrice("P2", 12.5);
+        String second = MerchantContext.aiProposalId();
+
+        assertNotNull(first);
+        assertNotNull(second);
+        assertFalse(first.equals(second), "两次调用应生成不同提案 ID");
+        assertEquals(second, MerchantContext.aiProposalId(),
+                "多轮工具调用时最终生效的是最后一次提案");
+    }
+
+    @Test
+    void 写工具缺少会话上下文时拒绝生成提案() {        MerchantContext.setAiSessionId(null);
 
         assertThrows(IllegalStateException.class,
                 () -> toolsWithMocks(mock(AiActionProposalMapper.class)).proposeUpdateStock("P1", 5, null),

@@ -12,6 +12,7 @@ import com.itwangkai.service.AiActionExecutor;
 import com.itwangkai.utils.IdUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -49,19 +50,39 @@ public class AiActionController {
     /** 供测试直接调用。 */
     @Transactional
     Result confirm(String id, String operator) {
-        AiActionProposal proposal = requirePending(id);
+        // 必须用带行锁的读取：两个并发确认请求若都读到 pending，
+        // 会各执行业务动作一次（改两次价、发两次货）。见 AiActionProposalMapper#lockById。
+        AiActionProposal proposal = requirePending(id, true);
+
         Map<String, Object> args = parseArgs(proposal.getArgsJson());
         String resultJson = actionExecutor.execute(proposal.getToolName(), args, operator);
-        proposalMapper.updateResult(MerchantContext.merchantId(), id, "executed",
-                resultJson, LocalDateTime.now());
+
+        // 带 pending 条件地落库：这是重复执行的最后一道防线，
+        // 拿不到 1 行说明提案已被并发请求处理掉，本次业务动作必须作废。
+        int affected = proposalMapper.updateResultIfPending(MerchantContext.merchantId(), id,
+                "executed", resultJson, LocalDateTime.now());
+
+        if (affected != 1) {
+            throw new RuntimeException("该提案已被处理，本次执行已作废");
+        }
+
         insertResultMessage(proposal, "已确认执行「" + proposal.getToolName() + "」：" + resultJson);
         return Result.success(resultJson);
     }
 
     @PostMapping("/merchant/ai-actions/{id}/cancel")
     public Result cancel(@PathVariable String id) {
-        AiActionProposal proposal = requirePending(id);
-        proposalMapper.updateResult(MerchantContext.merchantId(), id, "cancelled", null, LocalDateTime.now());
+        // 与 confirm 同源：cancel 也是状态流转，必须加锁 + 条件更新。
+        // 否则「取消」与「确认」并发时，后到的更新会覆盖先到的结果。
+        requirePending(id, true);
+
+        int affected = proposalMapper.updateResultIfPending(MerchantContext.merchantId(), id,
+                "cancelled", null, LocalDateTime.now());
+
+        if (affected != 1) {
+            throw new RuntimeException("该提案已被处理，取消失败");
+        }
+
         return Result.success("已取消");
     }
 
@@ -72,8 +93,19 @@ public class AiActionController {
         return Result.success(proposals);
     }
 
-    private AiActionProposal requirePending(String id) {
-        AiActionProposal proposal = proposalMapper.getById(MerchantContext.merchantId(), id);
+    /**
+     * 校验提案存在且处于 {@code pending}。
+     *
+     * @param lock 为 {@code true} 时以 {@code SELECT ... FOR UPDATE} 读取，
+     *             把「读状态 → 判断 → 执行 → 改状态」整段串行化。
+     *             写操作（confirm / cancel）必须传 {@code true}；
+     *             只读场景传 {@code false}，避免无谓加锁。
+     */
+    private AiActionProposal requirePending(String id, boolean lock) {
+        AiActionProposal proposal = lock
+                ? proposalMapper.lockById(MerchantContext.merchantId(), id)
+                : proposalMapper.getById(MerchantContext.merchantId(), id);
+
         if (proposal == null) {
             throw new RuntimeException("提案不存在");
         }
@@ -104,6 +136,18 @@ public class AiActionController {
         if (session == null) {
             return;
         }
+
+        // 这里也要写 ai_message（外键会对会话行加 S 锁）并 touch 会话行，
+        // 与 sendMessage 是同一套竞争关系。因此必须遵守相同的加锁顺序：
+        // user → ai_session，否则会与并发发言互相死锁。
+        String userId = MerchantContext.userId();
+
+        if (StringUtils.hasText(userId)) {
+            aiSessionMapper.lockUserId(userId);
+        }
+
+        aiSessionMapper.lockById(proposal.getSessionId());
+
         LocalDateTime now = LocalDateTime.now();
         AiMessage message = new AiMessage();
         message.setId(IdUtils.next("MSG"));

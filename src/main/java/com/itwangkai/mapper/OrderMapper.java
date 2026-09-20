@@ -102,14 +102,6 @@ public interface OrderMapper {
                                 @Param("paymentStatus") String paymentStatus);
 
     /**
-     * 筛选后的订单 ID 列表，按创建时间倒序，供发货页跨订单与发货单联表筛选。
-     */
-    List<String> listIdsByShippingFilter(@Param("merchantId") String merchantId,
-                                         @Param("keyword") String keyword,
-                                         @Param("shippingStatus") String shippingStatus,
-                                         @Param("orderStatuses") List<String> orderStatuses);
-
-    /**
      * 按订单 ID 批量查询订单，结果顺序由调用方按传入 ID 顺序重排。
      */
     @Select("""

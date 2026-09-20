@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -58,6 +59,16 @@ public class AiConfig {
     private double temperature;
 
     /**
+     * 单次模型请求超时。
+     *
+     * <p>配置里一直有 {@code langchain4j.open-ai.chat-model.timeout=60s}，
+     * 但本类是<b>手工构建</b> {@link OpenAiChatModel} 的，starter 不会自动读取
+     * 这个键 —— 不在这里显式绑定，配置就是一句空话（此前也确实被忽略了）。
+     */
+    @Value("${langchain4j.open-ai.chat-model.timeout:60s}")
+    private Duration timeout;
+
+    /**
      * OpenAI 兼容协议对话模型。
      *
      * <p>DeepSeek 与通义千问（兼容模式）均接入此 Bean，切换模型只需改配置里的
@@ -78,17 +89,27 @@ public class AiConfig {
             System.setProperty(HTTP_CLIENT_FACTORY_PROPERTY, JDK_HTTP_CLIENT_FACTORY);
         }
 
-        log.info("装配 AI 对话模型：model={} baseUrl={} apiKey已配置={}",
-                modelName, baseUrl, apiKey != null && !apiKey.isBlank());
+        log.info("装配 AI 对话模型：model={} baseUrl={} apiKey已配置={} timeout={} maxRetries=0",
+                modelName, baseUrl, apiKey != null && !apiKey.isBlank(), timeout);
         return OpenAiChatModel.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey == null ? "" : apiKey)
                 .modelName(modelName)
                 .maxTokens(maxTokens)
                 .temperature(temperature)
+                .timeout(timeout)
                 // 不打印请求/响应体，避免日志泄露用户数据与提示词
                 .logRequests(false)
                 .logResponses(false)
+                // 关闭自动重试，由上层统一降级。
+                //
+                // 这里必须显式写 0：LangChain4j 的 OpenAiChatModel **默认 maxRetries=3**，
+                // 不设就会在下面这类「重试也不会好」的错误上退避重试三次：
+                //   - 401/403：Key 无效、免费额度耗尽（AllocationQuota.FreeTierOnly）
+                //   - 配额类 4xx：需去控制台处理，重试无意义
+                // 后果是每次对话在降级前先卡约 2 分钟，商家以为系统坏了。
+                // 关掉后失败立即返回，上层马上走本地规则并追加 FALLBACK_NOTICE。
+                .maxRetries(0)
                 .build();
     }
 

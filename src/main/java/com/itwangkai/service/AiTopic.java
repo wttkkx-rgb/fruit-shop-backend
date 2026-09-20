@@ -33,6 +33,28 @@ public enum AiTopic {
         this.keywords = keywords;
     }
 
+    /**
+     * 纯寒暄 / 自我介绍类输入的判定词。
+     *
+     * <p>这类输入没有经营分析意图，但在降级模式下若不单独识别就会被
+     * {@link #TODAY_OVERVIEW} 的关键词「今天」误命中——例如
+     * 「你好，今天经营情况怎么样？」会返回一份今日概览，
+     * 而用户只是想打个招呼，观感上就像助手听不懂人话。
+     */
+    private static final List<String> GREETING_KEYWORDS =
+            List.of("你好", "您好", "hello", "hi", "哈喽", "在吗", "你是谁", "介绍一下你", "你会什么");
+
+    /** 判断是否为纯寒暄输入（不携带经营分析意图）。 */
+    static boolean isGreeting(String content) {
+        String text = content == null ? "" : content.trim().toLowerCase(Locale.ROOT);
+
+        if (text.isEmpty()) {
+            return false;
+        }
+
+        return GREETING_KEYWORDS.stream().anyMatch(text::contains);
+    }
+
     /** 按关键词命中返回主题；未命中返回 UNKNOWN。 */
     static AiTopic classify(String content) {
         String text = content == null ? "" : content.toLowerCase(Locale.ROOT);

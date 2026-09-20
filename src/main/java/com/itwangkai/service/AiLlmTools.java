@@ -289,6 +289,12 @@ public class AiLlmTools {
         proposal.setStatus("pending");
         proposal.setCreatedAt(now);
         proposalMapper.insert(proposal);
+
+        // 把提案 ID 写进请求上下文。上层据此确定性回填 ai_message.action_proposal_id，
+        // 不再依赖模型是否原样回抄下面这段标记文本——实测模型常会改写成自然语言，
+        // 把标记丢掉，导致提案落库却无法被确认。
+        MerchantContext.setAiProposalId(proposal.getId());
+
         return PROPOSAL_ID_PREFIX + proposal.getId() + "] 提案已生成，等待用户确认后执行。";
     }
 

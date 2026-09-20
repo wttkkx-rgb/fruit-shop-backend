@@ -2,9 +2,12 @@ package com.itwangkai.service;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AiTopicTest {
 
@@ -41,5 +44,46 @@ class AiTopicTest {
         assertEquals(AiTopic.UNKNOWN, AiTopic.classify("你好"));
         assertEquals(AiTopic.UNKNOWN, AiTopic.classify(""));
         assertEquals(AiTopic.UNKNOWN, AiTopic.classify(null));
+    }
+
+    /**
+     * 回归测试：寒暄类输入必须被识别为寒暄。
+     *
+     * <p>线上真实故障：用户发「你好」时恰好赶上模型调用失败降级到本地规则，
+     * 分类器命中 {@code TODAY_OVERVIEW} 的关键词「今天」（问题里含「今天经营情况」），
+     * 于是无论用户说什么都回一份今日概览表，看起来完全不像在对话。
+     */
+    @Test
+    void 寒暄输入必须被识别为寒暄而非经营主题() {
+        for (String greeting : List.of(
+                "你好",
+                "您好",
+                "hello",
+                "hi",
+                "哈喽",
+                "在吗",
+                "你是谁",
+                "你好，今天经营情况怎么样？",
+                "Hi，帮我看看库存")) {
+            assertTrue(AiTopic.isGreeting(greeting), "未识别为寒暄: " + greeting);
+        }
+    }
+
+    @Test
+    void 正常经营问题不能被误判为寒暄() {
+        for (String question : List.of(
+                "今天经营情况怎么样",
+                "哪些商品库存不足",
+                "近7天热销排行",
+                "有哪些待发货订单")) {
+            assertFalse(AiTopic.isGreeting(question), "被误判为寒暄: " + question);
+        }
+    }
+
+    @Test
+    void 空输入不算寒暄() {
+        assertFalse(AiTopic.isGreeting(""));
+        assertFalse(AiTopic.isGreeting("   "));
+        assertFalse(AiTopic.isGreeting(null));
     }
 }
