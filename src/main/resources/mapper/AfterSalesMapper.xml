@@ -27,7 +27,7 @@
                     select 1 from order_product op
                     where op.merchant_id = a.merchant_id
                     and op.id = a.order_product_id
-                    and op.product_name like concat('%', #{keyword}, '%')
+                    and op.name like concat('%', #{keyword}, '%')
                 )
             )
         </if>
@@ -59,7 +59,7 @@
                     select 1 from order_product op
                     where op.merchant_id = a.merchant_id
                     and op.id = a.order_product_id
-                    and op.product_name like concat('%', #{keyword}, '%')
+                    and op.name like concat('%', #{keyword}, '%')
                 )
             )
         </if>
@@ -95,7 +95,7 @@
                     select 1 from order_product op
                     where op.merchant_id = a.merchant_id
                     and op.id = a.order_product_id
-                    and op.product_name like concat('%', #{keyword}, '%')
+                    and op.name like concat('%', #{keyword}, '%')
                 )
             )
         </if>

@@ -40,7 +40,7 @@ public interface OrderProductMapper {
      * 而不是先把全部订单和商品行读进内存再过滤。
      */
     @Select("select distinct order_id from order_product " +
-            "where merchant_id = #{merchantId} and product_name like concat('%', #{keyword}, '%')")
+            "where merchant_id = #{merchantId} and name like concat('%', #{keyword}, '%')")
     List<String> listOrderIdsByProductName(@Param("merchantId") String merchantId,
                                            @Param("keyword") String keyword);
 
