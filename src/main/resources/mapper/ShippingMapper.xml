@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itwangkai.mapper.ShippingMapper">
+
+    <select id="pageShippingOrders" resultType="com.itwangkai.pojo.Order">
+        select o.* from orders o
+        where o.merchant_id = #{merchantId}
+        and o.order_status in ('pendingShipment', 'shipped')
+        <if test="shippingStatus != null and shippingStatus != ''">
+            and o.order_status = #{shippingStatus}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and (
+                o.order_no like concat('%', #{keyword}, '%')
+                or o.customer_name like concat('%', #{keyword}, '%')
+                or o.customer_phone like concat('%', #{keyword}, '%')
+            )
+        </if>
+        order by o.created_at desc, o.id
+        limit #{offset}, #{pageSize}
+    </select>
+
+    <select id="countShippingOrders" resultType="long">
+        select count(*) from orders o
+        where o.merchant_id = #{merchantId}
+        and o.order_status in ('pendingShipment', 'shipped')
+        <if test="shippingStatus != null and shippingStatus != ''">
+            and o.order_status = #{shippingStatus}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and (
+                o.order_no like concat('%', #{keyword}, '%')
+                or o.customer_name like concat('%', #{keyword}, '%')
+                or o.customer_phone like concat('%', #{keyword}, '%')
+            )
+        </if>
+    </select>
+
+    <select id="shippingStatistics" resultType="java.util.Map">
+        select
+            count(*) as totalCount,
+            coalesce(sum(case when o.order_status = 'pendingShipment' then 1 else 0 end), 0) as pendingShipmentCount,
+            coalesce(sum(case when o.order_status = 'shipped' then 1 else 0 end), 0) as shippedCount
+        from orders o
+        where o.merchant_id = #{merchantId}
+        and o.order_status in ('pendingShipment', 'shipped')
+        <if test="shippingStatus != null and shippingStatus != ''">
+            and o.order_status = #{shippingStatus}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and (
+                o.order_no like concat('%', #{keyword}, '%')
+                or o.customer_name like concat('%', #{keyword}, '%')
+                or o.customer_phone like concat('%', #{keyword}, '%')
+            )
+        </if>
+    </select>
+
+    <select id="listByOrderIds" resultType="com.itwangkai.pojo.Shipping">
+        select * from shipping
+        where merchant_id = #{merchantId} and order_id in
+        <foreach collection="orderIds" item="orderId" open="(" separator="," close=")">
+            #{orderId}
+        </foreach>
+    </select>
+
+    <insert id="insert">
+        insert into shipping (id, merchant_id, order_id, shipping_company, tracking_no, shipping_remark, shipped_at, created_at, update_time) values (#{id}, #{merchantId}, #{orderId}, #{shippingCompany}, #{trackingNo}, #{shippingRemark}, #{shippedAt}, #{createdAt}, #{updateTime})
+    </insert>
+
+</mapper>

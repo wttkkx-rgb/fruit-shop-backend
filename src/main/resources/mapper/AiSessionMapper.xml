@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itwangkai.mapper.AiSessionMapper">
+
+    <select id="getActive" resultType="com.itwangkai.pojo.AiSession">
+        select s.* from ai_session s join `user` u on u.active_ai_session_id = s.id where s.merchant_id = #{merchantId} and u.id = #{userId} and u.merchant_id = #{merchantId}
+    </select>
+
+</mapper>

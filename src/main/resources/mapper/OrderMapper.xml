@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itwangkai.mapper.OrderMapper">
+
+    <select id="listByFilter" resultType="com.itwangkai.pojo.Order">
+        select * from orders
+        where merchant_id = #{merchantId}
+        <if test="orderStatus != null and orderStatus != ''">
+            and order_status = #{orderStatus}
+        </if>
+        <if test="paymentStatus != null and paymentStatus != ''">
+            and payment_status = #{paymentStatus}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and (
+                order_no like concat('%', #{keyword}, '%')
+                or customer_name like concat('%', #{keyword}, '%')
+                or customer_phone like concat('%', #{keyword}, '%')
+            )
+        </if>
+        order by created_at desc, id
+        limit #{offset}, #{pageSize}
+    </select>
+
+    <select id="countByFilter" resultType="long">
+        select count(*) from orders
+        where merchant_id = #{merchantId}
+        <if test="orderStatus != null and orderStatus != ''">
+            and order_status = #{orderStatus}
+        </if>
+        <if test="paymentStatus != null and paymentStatus != ''">
+            and payment_status = #{paymentStatus}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and (
+                order_no like concat('%', #{keyword}, '%')
+                or customer_name like concat('%', #{keyword}, '%')
+                or customer_phone like concat('%', #{keyword}, '%')
+            )
+        </if>
+    </select>
+
+    <select id="countByFilterAndStatus" resultType="long">
+        select count(*) from orders
+        where merchant_id = #{merchantId}
+        and order_status = #{orderStatus}
+        <if test="paymentStatus != null and paymentStatus != ''">
+            and payment_status = #{paymentStatus}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and (
+                order_no like concat('%', #{keyword}, '%')
+                or customer_name like concat('%', #{keyword}, '%')
+                or customer_phone like concat('%', #{keyword}, '%')
+            )
+        </if>
+    </select>
+
+    <select id="listByIds" resultType="com.itwangkai.pojo.Order">
+        select * from orders
+        where merchant_id = #{merchantId}
+        and id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+    <select id="aggregateByCustomer" resultType="java.util.Map">
+        select customer_id as customerId, count(*) as orderCount, coalesce(sum(total_amount), 0) as totalSpent, max(created_at) as lastOrderAt from orders where merchant_id = #{merchantId} group by customer_id
+    </select>
+
+    <select id="aggregateByCustomerIds" resultType="java.util.Map">
+        select customer_id as customerId, count(*) as orderCount,
+               coalesce(sum(total_amount), 0) as totalSpent, max(created_at) as lastOrderAt
+        from orders
+        where merchant_id = #{merchantId} and customer_id in
+        <foreach collection="customerIds" item="customerId" open="(" separator="," close=")">
+            #{customerId}
+        </foreach>
+        group by customer_id
+    </select>
+
+    <select id="aggregateByCustomerId" resultType="java.util.Map">
+        select count(*) as orderCount, coalesce(sum(total_amount), 0) as totalSpent, max(created_at) as lastOrderAt from orders where merchant_id = #{merchantId} and customer_id = #{customerId}
+    </select>
+
+</mapper>

@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itwangkai.mapper.CustomerMapper">
+
+    <select id="listByFilter" resultType="com.itwangkai.pojo.Customer">
+        select c.* from customer c
+        where c.merchant_id = #{merchantId}
+        <if test="keyword != null and keyword != ''">
+            and (
+                c.name like concat('%', #{keyword}, '%')
+                or c.phone like concat('%', #{keyword}, '%')
+                or c.city like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from customer_tag t
+                    where t.merchant_id = c.merchant_id
+                    and t.customer_id = c.id
+                    and t.tag_name like concat('%', #{keyword}, '%')
+                )
+            )
+        </if>
+        <if test="memberLevel != null and memberLevel != ''">
+            and c.member_level = #{memberLevel}
+        </if>
+        <if test="status != null and status != ''">
+            and c.status = #{status}
+        </if>
+        order by c.update_time desc, c.id
+    </select>
+
+    <select id="countByFilter" resultType="long">
+        select count(*) from customer c
+        where c.merchant_id = #{merchantId}
+        <if test="keyword != null and keyword != ''">
+            and (
+                c.name like concat('%', #{keyword}, '%')
+                or c.phone like concat('%', #{keyword}, '%')
+                or c.city like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from customer_tag t
+                    where t.merchant_id = c.merchant_id
+                    and t.customer_id = c.id
+                    and t.tag_name like concat('%', #{keyword}, '%')
+                )
+            )
+        </if>
+        <if test="memberLevel != null and memberLevel != ''">
+            and c.member_level = #{memberLevel}
+        </if>
+        <if test="status != null and status != ''">
+            and c.status = #{status}
+        </if>
+    </select>
+
+    <select id="statisticsByFilter" resultType="java.util.Map">
+        select
+            count(*) as totalCustomerCount,
+            coalesce(sum(case when c.member_level = 'vip' then 1 else 0 end), 0) as vipCount,
+            coalesce(sum(case when coalesce(o.order_count, 0) &gt;= 2 then 1 else 0 end), 0) as repeatCustomerCount,
+            coalesce(sum(coalesce(o.total_spent, 0)), 0) as totalSpent
+        from customer c
+        left join (
+            select customer_id,
+                   count(*) as order_count,
+                   coalesce(sum(total_amount), 0) as total_spent
+            from orders
+            where merchant_id = #{merchantId}
+            group by customer_id
+        ) o on o.customer_id = c.id
+        where c.merchant_id = #{merchantId}
+        <if test="keyword != null and keyword != ''">
+            and (
+                c.name like concat('%', #{keyword}, '%')
+                or c.phone like concat('%', #{keyword}, '%')
+                or c.city like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from customer_tag t
+                    where t.merchant_id = c.merchant_id
+                    and t.customer_id = c.id
+                    and t.tag_name like concat('%', #{keyword}, '%')
+                )
+            )
+        </if>
+        <if test="memberLevel != null and memberLevel != ''">
+            and c.member_level = #{memberLevel}
+        </if>
+        <if test="status != null and status != ''">
+            and c.status = #{status}
+        </if>
+    </select>
+
+    <update id="updateProfile">
+        update customer set member_level = #{memberLevel}, status = #{status}, remark = #{remark}, update_time = #{updateTime} where id = #{id} and merchant_id = #{merchantId}
+    </update>
+
+</mapper>

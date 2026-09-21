@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itwangkai.mapper.OrderProductMapper">
+
+    <select id="listByOrderIds" resultType="com.itwangkai.pojo.OrderProduct">
+        select * from order_product where merchant_id = #{merchantId} and order_id in
+        <foreach collection='orderIds' item='oid' open='(' separator=',' close=')'>#{oid}</foreach>
+        order by created_at
+    </select>
+
+    <select id="listByIds" resultType="com.itwangkai.pojo.OrderProduct">
+        select * from order_product where merchant_id = #{merchantId} and id in
+        <foreach collection='ids' item='pid' open='(' separator=',' close=')'>#{pid}</foreach>
+    </select>
+
+    <select id="listOrderIdsByProductIds" resultType="java.lang.String">
+        select distinct order_id from order_product where merchant_id = #{merchantId} and product_id in
+        <foreach collection='productIds' item='pid' open='(' separator=',' close=')'>#{pid}</foreach>
+    </select>
+
+</mapper>

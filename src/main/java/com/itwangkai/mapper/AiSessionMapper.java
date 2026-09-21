@@ -24,10 +24,6 @@ public interface AiSessionMapper {
      * 原实现只按 update_time 取最新一条，切换会话时并不真正改变激活目标，
      * 这里按 schema 约定从 user 表读取，并在为空时回退到最新会话。
      */
-    @Select("select s.* from ai_session s " +
-            "join `user` u on u.active_ai_session_id = s.id " +
-            "where s.merchant_id = #{merchantId} and u.id = #{userId} " +
-            "and u.merchant_id = #{merchantId}")
     AiSession getActive(@Param("merchantId") String merchantId,
                         @Param("userId") String userId);
 

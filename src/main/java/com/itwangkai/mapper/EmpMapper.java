@@ -1,8 +1,6 @@
 package com.itwangkai.mapper;
 
 import com.itwangkai.pojo.Emp;
-import org.apache.ibatis.annotations.Delete;
-import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -45,9 +43,6 @@ public interface EmpMapper {
      *
      * <p>明文密码不参与 SQL 比对，也不落库。
      */
-    @Select("select * from `user` "
-            + "where username = #{username} and status = 'active' "
-            + "and password_hash = SHA2(CONCAT(password_salt, #{password}), 256)")
     Emp getByUsernameAndPassword(Emp emp);
 
     /** 登录成功后更新最后登录时间。 */

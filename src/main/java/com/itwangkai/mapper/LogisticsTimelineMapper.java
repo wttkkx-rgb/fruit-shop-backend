@@ -19,16 +19,6 @@ public interface LogisticsTimelineMapper {
     /**
      * 批量查物流轨迹，供发货列表一次性补齐当前页所有订单的轨迹，替代 N+1 查询。
      */
-    @Select("""
-            <script>
-            select * from logistics_timeline
-            where merchant_id = #{merchantId} and shipping_id in
-            <foreach collection="shippingIds" item="shippingId" open="(" separator="," close=")">
-                #{shippingId}
-            </foreach>
-            order by event_time
-            </script>
-            """)
     List<LogisticsTimeline> listByShippingIds(@Param("merchantId") String merchantId,
                                               @Param("shippingIds") List<String> shippingIds);
 

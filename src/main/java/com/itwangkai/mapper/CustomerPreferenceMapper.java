@@ -17,12 +17,6 @@ public interface CustomerPreferenceMapper {
     List<CustomerPreference> listByCustomerId(@Param("merchantId") String merchantId,
                                               @Param("customerId") String customerId);
 
-    @Select("<script>" +
-            "select * from customer_preference where merchant_id = #{merchantId} " +
-            "and customer_id in " +
-            "<foreach collection='customerIds' item='cid' open='(' separator=',' close=')'>#{cid}</foreach>" +
-            " order by sort_order, created_at" +
-            "</script>")
     List<CustomerPreference> listByCustomerIds(@Param("merchantId") String merchantId,
                                                @Param("customerIds") List<String> customerIds);
 

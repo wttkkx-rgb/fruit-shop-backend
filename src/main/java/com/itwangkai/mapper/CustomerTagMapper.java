@@ -17,12 +17,6 @@ public interface CustomerTagMapper {
     List<CustomerTag> listByCustomerId(@Param("merchantId") String merchantId,
                                        @Param("customerId") String customerId);
 
-    @Select("<script>" +
-            "select * from customer_tag where merchant_id = #{merchantId} " +
-            "and customer_id in " +
-            "<foreach collection='customerIds' item='cid' open='(' separator=',' close=')'>#{cid}</foreach>" +
-            " order by created_at" +
-            "</script>")
     List<CustomerTag> listByCustomerIds(@Param("merchantId") String merchantId,
                                         @Param("customerIds") List<String> customerIds);
 

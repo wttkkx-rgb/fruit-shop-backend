@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itwangkai.mapper.AfterSalesMapper">
+
+    <resultMap id="afterSalesMap" type="com.itwangkai.pojo.AfterSales">
+        <result column="evidence_images" property="evidenceImages" typeHandler="com.itwangkai.utils.JsonStringArrayTypeHandler"/>
+    </resultMap>
+
+    <select id="listByFilter" resultMap="afterSalesMap">
+        select a.* from after_sales a
+        where a.merchant_id = #{merchantId}
+        <if test="keyword != null and keyword != ''">
+            and (
+                a.after_sales_no like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from orders o
+                    where o.merchant_id = a.merchant_id
+                    and o.id = a.order_id
+                    and (
+                        o.order_no like concat('%', #{keyword}, '%')
+                        or o.customer_name like concat('%', #{keyword}, '%')
+                    )
+                )
+                or exists (
+                    select 1 from order_product op
+                    where op.merchant_id = a.merchant_id
+                    and op.id = a.order_product_id
+                    and op.product_name like concat('%', #{keyword}, '%')
+                )
+            )
+        </if>
+        <if test="afterSalesType != null and afterSalesType != ''">
+            and a.after_sales_type = #{afterSalesType}
+        </if>
+        <if test="status != null and status != ''">
+            and a.status = #{status}
+        </if>
+        order by a.created_at desc, a.id
+    </select>
+
+    <select id="countByFilter" resultType="long">
+        select count(*) from after_sales a
+        where a.merchant_id = #{merchantId}
+        <if test="keyword != null and keyword != ''">
+            and (
+                a.after_sales_no like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from orders o
+                    where o.merchant_id = a.merchant_id
+                    and o.id = a.order_id
+                    and (
+                        o.order_no like concat('%', #{keyword}, '%')
+                        or o.customer_name like concat('%', #{keyword}, '%')
+                    )
+                )
+                or exists (
+                    select 1 from order_product op
+                    where op.merchant_id = a.merchant_id
+                    and op.id = a.order_product_id
+                    and op.product_name like concat('%', #{keyword}, '%')
+                )
+            )
+        </if>
+        <if test="afterSalesType != null and afterSalesType != ''">
+            and a.after_sales_type = #{afterSalesType}
+        </if>
+        <if test="status != null and status != ''">
+            and a.status = #{status}
+        </if>
+    </select>
+
+    <select id="statisticsByFilter" resultType="java.util.Map">
+        select
+            count(*) as total,
+            coalesce(sum(case when a.status = 'pending' then 1 else 0 end), 0) as pendingCount,
+            coalesce(sum(case when a.status in ('processing', 'approved') then 1 else 0 end), 0) as processingCount,
+            coalesce(sum(case when a.status = 'completed' then 1 else 0 end), 0) as completedCount
+        from after_sales a
+        where a.merchant_id = #{merchantId}
+        <if test="keyword != null and keyword != ''">
+            and (
+                a.after_sales_no like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from orders o
+                    where o.merchant_id = a.merchant_id
+                    and o.id = a.order_id
+                    and (
+                        o.order_no like concat('%', #{keyword}, '%')
+                        or o.customer_name like concat('%', #{keyword}, '%')
+                    )
+                )
+                or exists (
+                    select 1 from order_product op
+                    where op.merchant_id = a.merchant_id
+                    and op.id = a.order_product_id
+                    and op.product_name like concat('%', #{keyword}, '%')
+                )
+            )
+        </if>
+        <if test="afterSalesType != null and afterSalesType != ''">
+            and a.after_sales_type = #{afterSalesType}
+        </if>
+        <if test="status != null and status != ''">
+            and a.status = #{status}
+        </if>
+    </select>
+
+    <select id="listByIds" resultMap="afterSalesMap">
+        select * from after_sales
+        where merchant_id = #{merchantId} and id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+</mapper>

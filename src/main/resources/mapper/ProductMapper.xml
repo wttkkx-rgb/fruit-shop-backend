@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.itwangkai.mapper.ProductMapper">
+
+    <select id="listByFilter" resultType="com.itwangkai.pojo.Product">
+        select * from product
+        where merchant_id = #{merchantId} and deleted = false
+        <if test="keyword != null and keyword != ''">
+            and name like concat('%', #{keyword}, '%')
+        </if>
+        <if test="status != null and status != ''">
+            and status = #{status}
+        </if>
+        <if test="stockStatus == 'normal'">
+            and coalesce(stock, 0) &gt;= 10
+        </if>
+        <if test="stockStatus == 'low'">
+            and coalesce(stock, 0) &gt; 0 and coalesce(stock, 0) &lt; 10
+        </if>
+        <if test="stockStatus == 'out'">
+            and coalesce(stock, 0) = 0
+        </if>
+        <if test="stockStatus == 'warning'">
+            and coalesce(stock, 0) &lt; 10
+        </if>
+        order by update_time desc, id
+    </select>
+
+    <select id="countByFilter" resultType="long">
+        select count(*) from product
+        where merchant_id = #{merchantId} and deleted = false
+        <if test="keyword != null and keyword != ''">
+            and name like concat('%', #{keyword}, '%')
+        </if>
+        <if test="status != null and status != ''">
+            and status = #{status}
+        </if>
+        <if test="stockStatus == 'normal'">
+            and coalesce(stock, 0) &gt;= 10
+        </if>
+        <if test="stockStatus == 'low'">
+            and coalesce(stock, 0) &gt; 0 and coalesce(stock, 0) &lt; 10
+        </if>
+        <if test="stockStatus == 'out'">
+            and coalesce(stock, 0) = 0
+        </if>
+        <if test="stockStatus == 'warning'">
+            and coalesce(stock, 0) &lt; 10
+        </if>
+    </select>
+
+    <select id="inventoryStatistics" resultType="java.util.Map">
+        select
+            count(*) as totalProducts,
+            coalesce(sum(coalesce(stock, 0)), 0) as totalStock,
+            coalesce(sum(case when coalesce(stock, 0) &gt; 0 and coalesce(stock, 0) &lt; 10 then 1 else 0 end), 0) as lowStockCount,
+            coalesce(sum(case when coalesce(stock, 0) = 0 then 1 else 0 end), 0) as outOfStockCount
+        from product
+        where merchant_id = #{merchantId} and deleted = false
+    </select>
+
+    <insert id="insert">
+        insert into product (id, merchant_id, sku, name, category, subtitle, image, price, original_price, stock, origin, shipping_place, shelf_life, storage_method, description, status, sales, deleted, created_at, update_time) values (#{id}, #{merchantId}, #{sku}, #{name}, #{category}, #{subtitle}, #{image}, #{price}, #{originalPrice}, #{stock}, #{origin}, #{shippingPlace}, #{shelfLife}, #{storageMethod}, #{description}, #{status}, #{sales}, false, #{createdAt}, #{updateTime})
+    </insert>
+
+    <update id="update">
+        update product set name = #{name}, category = #{category}, subtitle = #{subtitle}, image = #{image}, price = #{price}, original_price = #{originalPrice}, stock = #{stock}, origin = #{origin}, shipping_place = #{shippingPlace}, shelf_life = #{shelfLife}, storage_method = #{storageMethod}, description = #{description}, status = #{status}, update_time = #{updateTime} where id = #{id} and merchant_id = #{merchantId}
+    </update>
+
+    <select id="countUnfinishedOrdersByProduct" resultType="long">
+        select count(*) from order_product op join orders o on o.id = op.order_id where op.merchant_id = #{merchantId} and op.product_id = #{productId} and o.merchant_id = #{merchantId} and o.order_status not in ('completed', 'cancelled')
+    </select>
+
+</mapper>

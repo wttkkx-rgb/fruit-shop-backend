@@ -20,33 +20,11 @@ public interface NotificationMapper {
      *
      * <p>原实现先取全量再 subList，改成 LIMIT 之后数据库只返回展示所需的行。
      */
-    @Select("""
-            <script>
-            select * from notification
-            where merchant_id = #{merchantId}
-            <if test="read != null">
-                and read_flag = #{read}
-            </if>
-            order by created_at desc
-            <if test="limit != null">
-                limit #{limit}
-            </if>
-            </script>
-            """)
     List<Notification> listByFilter(@Param("merchantId") String merchantId,
                                     @Param("read") Boolean read,
                                     @Param("limit") Integer limit);
 
     /** 当前筛选条件下的总数，用于前端分页/展示「共 N 条」。 */
-    @Select("""
-            <script>
-            select count(*) from notification
-            where merchant_id = #{merchantId}
-            <if test="read != null">
-                and read_flag = #{read}
-            </if>
-            </script>
-            """)
     long countByFilter(@Param("merchantId") String merchantId,
                        @Param("read") Boolean read);
 
