@@ -6,10 +6,13 @@ import com.itwangkai.common.MerchantContext;
 import com.itwangkai.mapper.EmpMapper;
 import com.itwangkai.pojo.Emp;
 import com.itwangkai.pojo.PageBean;
+import com.itwangkai.pojo.RegisterRequest;
 import com.itwangkai.service.EmpService;
 import com.itwangkai.utils.IdUtils;
 import com.itwangkai.utils.PasswordUtils;
+import com.itwangkai.utils.RoleUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -17,9 +20,19 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.regex.Pattern;
 
 @Service
 public class EmpServiceImpl implements EmpService {
+
+    /** 账号允许的字符集：字母、数字、下划线、连字符，避免出现空格与特殊符号导致登录难输入。 */
+    private static final Pattern USERNAME_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{3,50}$");
+
+    private static final int PASSWORD_MIN_LENGTH = 6;
+
+    private static final int PASSWORD_MAX_LENGTH = 64;
+
+    private static final int NAME_MAX_LENGTH = 50;
 
     @Autowired
     private EmpMapper empMapper;
@@ -66,6 +79,107 @@ public class EmpServiceImpl implements EmpService {
         }
 
         empMapper.insert(emp);
+    }
+
+    @Override
+    @Transactional
+    public Emp register(RegisterRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("注册信息不能为空");
+        }
+
+        String username = trim(request.getUsername());
+        String rawPassword = request.getPassword();
+        String name = trim(request.getName());
+
+        validateUsername(username);
+        validatePassword(rawPassword, username);
+        validateName(name);
+
+        // 先查一次给出友好提示；并发下仍可能同时通过，靠 uk_user_username 唯一索引兜底，
+        // 见下方 catch DuplicateKeyException —— 只做前置查询是不够的
+        if (empMapper.countByUsername(username) > 0) {
+            throw new IllegalArgumentException("该登录账号已被注册，请换一个");
+        }
+
+        String salt = PasswordUtils.generateSalt();
+
+        // 从零构造，不接收任何来自请求的 id / merchantId / role / status / hireDate：
+        //   role  —— 固定 employee，注册通道永远不能产出管理员，否则就是自助提权
+        //   status—— 固定 active（库内默认值也是 active，这里显式写出来避免依赖默认值）
+        //   id    —— 服务端生成，且 IdUtils 已修掉「同毫秒重复」的历史缺陷
+        //   merchantId —— 取自请求上下文；注册接口未登录，落到单商家演示兜底值 MERCHANT0001
+        Emp emp = new Emp();
+        emp.setId(IdUtils.next("USR"));
+        emp.setMerchantId(MerchantContext.merchantId());
+        emp.setUsername(username);
+        emp.setName(name);
+        // 注册表单没有性别字段，而 gender 是 NOT NULL，显式给 'unknown'
+        // 与前端「新增员工」的取值保持一致
+        emp.setGender("unknown");
+
+        // 明文密码只参与当次摘要计算，不落库
+        emp.setPasswordSalt(salt);
+        emp.setPasswordHash(PasswordUtils.hash(salt, rawPassword));
+
+        emp.setRole(RoleUtils.EMPLOYEE);
+        emp.setStatus("active");
+        emp.setHireDate(LocalDate.now());
+        // 注册即视为「尚未登录」，last_login_at 留空，由首次登录时写入
+        emp.setLastLoginAt(null);
+
+        try {
+            empMapper.insert(emp);
+        } catch (DuplicateKeyException e) {
+            // 并发注册同一账号时前置查询会同时通过，最终由唯一索引裁决
+            throw new IllegalArgumentException("该登录账号已被注册，请换一个");
+        }
+
+        // 回显对象里不能带密码相关信息
+        emp.setPassword(null);
+        emp.setPasswordSalt(null);
+        emp.setPasswordHash(null);
+
+        return emp;
+    }
+
+    private void validateUsername(String username) {
+        if (!StringUtils.hasText(username)) {
+            throw new IllegalArgumentException("登录账号不能为空");
+        }
+
+        if (!USERNAME_PATTERN.matcher(username).matches()) {
+            throw new IllegalArgumentException("登录账号需为 3~50 位字母、数字、下划线或连字符");
+        }
+    }
+
+    private void validatePassword(String rawPassword, String username) {
+        if (!StringUtils.hasText(rawPassword)) {
+            throw new IllegalArgumentException("登录密码不能为空");
+        }
+
+        if (rawPassword.length() < PASSWORD_MIN_LENGTH || rawPassword.length() > PASSWORD_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "登录密码长度需为 " + PASSWORD_MIN_LENGTH + "~" + PASSWORD_MAX_LENGTH + " 位");
+        }
+
+        if (rawPassword.equalsIgnoreCase(username)) {
+            throw new IllegalArgumentException("登录密码不能与登录账号相同");
+        }
+    }
+
+    private void validateName(String name) {
+        if (!StringUtils.hasText(name)) {
+            throw new IllegalArgumentException("请填写姓名或昵称");
+        }
+
+        if (name.length() > NAME_MAX_LENGTH) {
+            throw new IllegalArgumentException("姓名或昵称不能超过 " + NAME_MAX_LENGTH + " 个字符");
+        }
+    }
+
+    private String trim(String value) {
+        return value == null ? "" : value.trim();
     }
 
     @Override
