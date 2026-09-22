@@ -12,8 +12,10 @@ import com.itwangkai.pojo.Shipping;
 import com.itwangkai.utils.IdUtils;
 import com.itwangkai.utils.PageQuery;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
@@ -107,6 +109,33 @@ public class ShippingService {
             throw new RuntimeException("仅待发货订单可以发货");
         }
 
+        // 这两列在 shipping 表里是 NOT NULL。之前不校验，传空就会插库失败，
+        // 而失败信息是整段 SQL，前端只能显示一句无用的「发货失败，请稍后重试」。
+        if (!StringUtils.hasText(shippingCompany)) {
+            throw new IllegalArgumentException("请选择物流公司");
+        }
+
+        if (!StringUtils.hasText(trackingNo)) {
+            throw new IllegalArgumentException("请填写物流单号");
+        }
+
+        trackingNo = trackingNo.trim();
+
+        // shipping 上有唯一索引 uk_shipping_merchant_tracking(merchant_id, tracking_no)：
+        // 同一个商家下同一单号只能用一次。先查一次给出可读提示；
+        // 并发下两个请求可能同时通过这里，最终仍由唯一索引兜底（见下方 catch）。
+        Shipping occupied = shippingMapper.getByTrackingNo(MerchantContext.merchantId(), trackingNo);
+
+        if (occupied != null) {
+            Order owner = orderMapper.getById(MerchantContext.merchantId(), occupied.getOrderId());
+            String ownerNo = owner == null || owner.getOrderNo() == null
+                    ? occupied.getOrderId()
+                    : owner.getOrderNo();
+
+            throw new IllegalArgumentException(
+                    "物流单号 " + trackingNo + " 已被订单 " + ownerNo + " 使用，请更换单号");
+        }
+
         LocalDateTime now = LocalDateTime.now();
         String shippingId = IdUtils.next("SHP");
 
@@ -121,7 +150,13 @@ public class ShippingService {
         shipping.setCreatedAt(now);
         shipping.setUpdateTime(now);
 
-        shippingMapper.insert(shipping);
+        try {
+            shippingMapper.insert(shipping);
+        } catch (DuplicateKeyException e) {
+            // 兜底：并发下单号被抢占，或该订单已存在发货单（uk_shipping_order）
+            throw new IllegalArgumentException(
+                    "该物流单号或该订单已存在发货记录，请刷新后重试");
+        }
 
         orderMapper.updateStatus(
                 MerchantContext.merchantId(), id, "shipped", now);

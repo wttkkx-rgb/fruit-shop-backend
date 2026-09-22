@@ -45,6 +45,17 @@ public interface ShippingMapper {
                           @Param("orderId") String orderId);
 
     /**
+     * 按物流单号查发货单。
+     *
+     * <p>用于发货前给出「单号已被占用」的可读提示 —— {@code shipping} 上有
+     * 唯一索引 {@code uk_shipping_merchant_tracking(merchant_id, tracking_no)}，
+     * 直接插会抛 {@code DuplicateKeyException}，其原始 message 是整段 SQL 与文件路径。
+     */
+    @Select("select * from shipping where merchant_id = #{merchantId} and tracking_no = #{trackingNo} limit 1")
+    Shipping getByTrackingNo(@Param("merchantId") String merchantId,
+                             @Param("trackingNo") String trackingNo);
+
+    /**
      * 批量查发货单，替代逐单回查，供列表页补齐物流信息。
      */
     List<Shipping> listByOrderIds(@Param("merchantId") String merchantId,

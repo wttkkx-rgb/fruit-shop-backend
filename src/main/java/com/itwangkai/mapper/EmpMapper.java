@@ -52,9 +52,12 @@ public interface EmpMapper {
     /**
      * 批量删除。
      *
+     * <p>返回实际删除行数：调用方必须检查它。传了不存在的 id 时 DELETE 影响 0 行，
+     * 若不检查就会「接口报 success、数据其实没删」。
+     *
      * <p>SQL 在 {@code EmpMapper.xml}。
      */
-    void delete(@Param("ids") List<String> ids);
+    int delete(@Param("ids") List<String> ids);
 
     /** 按主键查询。 */
     @Select("select * from `user` where id = #{id}")

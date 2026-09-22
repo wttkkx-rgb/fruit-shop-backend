@@ -154,6 +154,20 @@ public class EmpServiceImpl implements EmpService {
     }
 
     private void validatePassword(String rawPassword, String username) {
+        validatePasswordLength(rawPassword);
+
+        if (StringUtils.hasText(username) && rawPassword.equalsIgnoreCase(username)) {
+            throw new IllegalArgumentException("登录密码不能与登录账号相同");
+        }
+    }
+
+    /**
+     * 密码强度校验（长度与空值）。
+     *
+     * <p>新增员工、自助注册、修改密码三条通道都必须调用本方法。改密通道曾绕过它，
+     * 结果能把密码设成 1 位并立刻登录成功。
+     */
+    private void validatePasswordLength(String rawPassword) {
         if (!StringUtils.hasText(rawPassword)) {
             throw new IllegalArgumentException("登录密码不能为空");
         }
@@ -161,10 +175,6 @@ public class EmpServiceImpl implements EmpService {
         if (rawPassword.length() < PASSWORD_MIN_LENGTH || rawPassword.length() > PASSWORD_MAX_LENGTH) {
             throw new IllegalArgumentException(
                     "登录密码长度需为 " + PASSWORD_MIN_LENGTH + "~" + PASSWORD_MAX_LENGTH + " 位");
-        }
-
-        if (rawPassword.equalsIgnoreCase(username)) {
-            throw new IllegalArgumentException("登录密码不能与登录账号相同");
         }
     }
 
@@ -189,7 +199,13 @@ public class EmpServiceImpl implements EmpService {
             throw new IllegalArgumentException("请选择要删除的员工");
         }
 
-        empMapper.delete(ids);
+        int affected = empMapper.delete(ids);
+
+        // DELETE 影响 0 行 = 一个都没删掉（id 写错 / 早已被删）。
+        // 不检查的话接口会返回 success，前端刷新后才发现数据还在。
+        if (affected == 0) {
+            throw new IllegalArgumentException("未删除任何员工，请确认所选员工是否已被删除");
+        }
     }
 
     @Override
@@ -200,8 +216,22 @@ public class EmpServiceImpl implements EmpService {
     @Override
     @Transactional
     public void update(Emp emp) {
+        if (emp == null || !StringUtils.hasText(emp.getId())) {
+            throw new IllegalArgumentException("员工 id 不能为空");
+        }
+
+        // 先确认目标行真的存在：否则 UPDATE 影响 0 行，接口照样返回 success，
+        // 前端会以为改成功了 —— 重置密码场景下这尤其危险（提示已重置，密码其实没变）。
+        if (empMapper.getById(emp.getId()) == null) {
+            throw new IllegalArgumentException("员工不存在：" + emp.getId());
+        }
+
         // 若前端提交了新密码，则重新生成盐值与摘要；否则不动密码字段
         if (StringUtils.hasText(emp.getPassword())) {
+            // 改密通道与新增 / 注册共用同一套长度规则。
+            // 之前这里漏了校验，导致 1 位密码也能写入并立即用于登录。
+            validatePasswordLength(emp.getPassword());
+
             String salt = PasswordUtils.generateSalt();
             emp.setPasswordSalt(salt);
             emp.setPasswordHash(PasswordUtils.hash(salt, emp.getPassword()));
