@@ -5,6 +5,7 @@ import com.itwangkai.pojo.Emp;
 import com.itwangkai.pojo.Result;
 import com.itwangkai.service.EmpService;
 import com.itwangkai.utils.JwtUtils;
+import com.itwangkai.utils.RoleUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -39,7 +40,9 @@ public class LoginController {
         claims.put(MerchantContext.CLAIM_MERCHANT_ID, e.getMerchantId());
         claims.put(MerchantContext.CLAIM_NAME, e.getName());
         claims.put("username", e.getUsername());
-        claims.put("role", e.getRole());
+        // 角色码统一归一化为 admin / employee 再签发：库里可能残留历史中文值，
+        // 出网前收敛一次，后续所有鉴权点就只需认两种取值
+        claims.put(MerchantContext.CLAIM_ROLE, RoleUtils.normalize(e.getRole()));
         claims.put("avatar", e.getAvatar() == null ? "" : e.getAvatar());
 
         String jwt = JwtUtils.genJWT(claims);

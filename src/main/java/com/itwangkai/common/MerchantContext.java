@@ -1,6 +1,7 @@
 package com.itwangkai.common;
 
 import com.itwangkai.utils.JwtUtils;
+import com.itwangkai.utils.RoleUtils;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.util.StringUtils;
@@ -29,6 +30,14 @@ public final class MerchantContext {
     /** JWT 中承载用户主键的声明名。 */
     public static final String CLAIM_USER_ID = "id";
 
+    /**
+     * JWT 中承载角色码的声明名。
+     *
+     * <p>与 merchantId 一样属于鉴权依据，只由服务端签发、由服务端解析，
+     * 前端即便篡改 localStorage 里的角色展示文案也影响不到这里的判定。
+     */
+    public static final String CLAIM_ROLE = "role";
+
     /** 单商家演示模式的兜底值，仅在未登录的公开接口下使用。 */
     private static final String DEFAULT_MERCHANT_ID = "MERCHANT0001";
 
@@ -39,6 +48,14 @@ public final class MerchantContext {
     private static final ThreadLocal<String> OPERATOR_NAME_HOLDER = new ThreadLocal<>();
 
     private static final ThreadLocal<String> USER_ID_HOLDER = new ThreadLocal<>();
+
+    /**
+     * 当前登录用户的角色码。
+     *
+     * <p>由拦截器从已验签的 JWT 解析写入，是 {@link #isAdmin()} 的唯一数据来源。
+     * 未登录（公开接口）时为空，{@link #isAdmin()} 按「最小权限」返回 {@code false}。
+     */
+    private static final ThreadLocal<String> ROLE_HOLDER = new ThreadLocal<>();
 
     /**
      * 当前对话所归属的 AI 会话 ID。
@@ -94,6 +111,10 @@ public final class MerchantContext {
         if (StringUtils.hasText(userId)) {
             USER_ID_HOLDER.set(userId);
         }
+
+        // 角色码统一走 RoleUtils 归一化：JWT 里可能是旧中文值，
+        // 归一化后 isAdmin() 只认 admin，未知值一律落到 employee
+        setRole(claims.get(CLAIM_ROLE, String.class));
     }
 
     /**
@@ -140,6 +161,33 @@ public final class MerchantContext {
      */
     public static String userId() {
         return USER_ID_HOLDER.get();
+    }
+
+    /**
+     * 手动写入角色码，供测试或非 HTTP 场景使用。
+     *
+     * <p>入参先经 {@link RoleUtils#normalize(String)} 收敛，因此传中文「管理员」
+     * 或英文 {@code admin} 效果一致；传 {@code null} 视为员工。
+     */
+    public static void setRole(String rawRole) {
+        ROLE_HOLDER.set(RoleUtils.normalize(rawRole));
+    }
+
+    /**
+     * 当前登录用户的角色码，取值必为 {@code admin} 或 {@code employee}。
+     */
+    public static String role() {
+        return RoleUtils.normalize(ROLE_HOLDER.get());
+    }
+
+    /**
+     * 当前登录用户是否管理员。
+     *
+     * <p>未登录、角色缺失或角色值无法识别时一律返回 {@code false}——
+     * 权限判定必须 fail-closed，宁可拒绝合法请求也不能放行越权请求。
+     */
+    public static boolean isAdmin() {
+        return RoleUtils.isAdmin(ROLE_HOLDER.get());
     }
 
     /**
@@ -242,6 +290,7 @@ public final class MerchantContext {
         MERCHANT_ID_HOLDER.remove();
         OPERATOR_NAME_HOLDER.remove();
         USER_ID_HOLDER.remove();
+        ROLE_HOLDER.remove();
         AI_SESSION_ID_HOLDER.remove();
         AI_PROPOSAL_ID_HOLDER.remove();
     }

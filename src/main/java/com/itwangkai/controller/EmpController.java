@@ -1,5 +1,7 @@
 package com.itwangkai.controller;
 
+import com.itwangkai.anno.RequireAdmin;
+import com.itwangkai.common.MerchantContext;
 import com.itwangkai.pojo.Emp;
 import com.itwangkai.pojo.PageBean;
 import com.itwangkai.pojo.Result;
@@ -19,7 +21,25 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
+/**
+ * 员工（登录用户）管理接口。
+ *
+ * <p><b>权限边界</b>（2026-09-22 引入，此前完全没有任何鉴权）：
+ * <ul>
+ *   <li>列表 / 新建 / 删除 —— {@link RequireAdmin}，员工一律拒绝，
+ *       由 {@code AdminCheckInterceptor} 在进入本类之前拦下</li>
+ *   <li>{@code PUT /merchant} —— 员工可以改<b>自己</b>的姓名、头像、密码
+ *       （顶部「用户设置」在用），但不能改别人，也不能改职位与账号状态</li>
+ *   <li>{@code GET /merchant/{id}} —— 员工只能查自己</li>
+ * </ul>
+ *
+ * <p>为什么 {@code PUT} 不能整个标 {@code @RequireAdmin}：前端有个合法的
+ * 自助场景会走同一个接口（{@code updateEmployeeProfile} 提交自己的 id）。
+ * 把它整体锁死会让「用户设置」对所有非管理员失效，所以这里按<b>操作对象</b>区分，
+ * 而不是按接口区分。
+ */
 @Slf4j
 @RestController
 @RequestMapping("/merchant")
@@ -28,6 +48,7 @@ public class EmpController {
     @Autowired
     private EmpService empService;
 
+    @RequireAdmin
     @GetMapping
     public Result page(@RequestParam(defaultValue = "1") Integer page,
                        @RequestParam(defaultValue = "10") Integer pageSize,
@@ -39,6 +60,7 @@ public class EmpController {
         return Result.success(pageBean);
     }
 
+    @RequireAdmin
     @PostMapping
     public Result add(Emp emp) {
         log.info("添加员工: username={}", emp == null ? null : emp.getUsername());
@@ -47,6 +69,7 @@ public class EmpController {
         return Result.success();
     }
 
+    @RequireAdmin
     @DeleteMapping("/{ids}")
     public Result delete(@PathVariable List<String> ids) {
         log.info("删除员工: {}", ids);
@@ -57,6 +80,12 @@ public class EmpController {
 
     @GetMapping("/{id}")
     public Result getById(@PathVariable String id) {
+        // 员工只能查自己；构造他人 id 猜测也拿不到数据
+        if (!MerchantContext.isAdmin() && !Objects.equals(id, MerchantContext.userId())) {
+            log.warn("拒绝越权查询员工信息: userId={} targetId={}", MerchantContext.userId(), id);
+            return Result.error("无权查看其他员工信息");
+        }
+
         log.info("根据id查询员工: {}", id);
         Emp emp = empService.getById(id);
 
@@ -65,7 +94,27 @@ public class EmpController {
 
     @PutMapping
     public Result update(@RequestBody Emp emp) {
-        log.info("更新员工: id={}", emp == null ? null : emp.getId());
+        if (emp == null) {
+            return Result.error("员工信息不能为空");
+        }
+
+        if (!MerchantContext.isAdmin()) {
+            // 非管理员只能改自己
+            if (!Objects.equals(emp.getId(), MerchantContext.userId())) {
+                log.warn("拒绝越权修改员工信息: userId={} targetId={}",
+                        MerchantContext.userId(), emp.getId());
+                return Result.error("无权修改其他员工信息");
+            }
+
+            // 自助场景只允许改姓名/头像/密码。职位与账号状态必须挡住：
+            // 否则任何一个员工都能把自己提成管理员、或把别人的账号停用
+            if (emp.getRole() != null || emp.getStatus() != null || emp.getHireDate() != null) {
+                log.warn("拒绝员工自助修改受保护字段: userId={}", MerchantContext.userId());
+                return Result.error("无权修改职位、账号状态或入职日期");
+            }
+        }
+
+        log.info("更新员工: id={}", emp.getId());
         empService.update(emp);
 
         return Result.success();

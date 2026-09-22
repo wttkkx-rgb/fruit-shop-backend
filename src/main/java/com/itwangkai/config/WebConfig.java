@@ -1,5 +1,6 @@
 package com.itwangkai.config;
 
+import com.itwangkai.interceptor.AdminCheckInterceptor;
 import com.itwangkai.interceptor.LoginCheckInterceptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,11 +23,20 @@ public class WebConfig implements WebMvcConfigurer {
     @Autowired
     private LoginCheckInterceptor loginCheckInterceptor;
 
+    @Autowired
+    private AdminCheckInterceptor adminCheckInterceptor;
+
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         // 登录接口的放行由 LoginCheckInterceptor 内部精确匹配处理，
         // 这里不再重复写 excludePathPatterns("/login")，避免两处规则不一致
         registry.addInterceptor(loginCheckInterceptor)
+                .addPathPatterns("/**");
+
+        // 顺序不能颠倒：AdminCheckInterceptor 依赖前一个拦截器把角色写进
+        // MerchantContext。Spring 的 afterCompletion 逆序回调，因此上下文清理
+        // 仍然发生在整条链路最后，不会出现「权限还没判、上下文已被清掉」。
+        registry.addInterceptor(adminCheckInterceptor)
                 .addPathPatterns("/**");
     }
 
