@@ -12,30 +12,60 @@ import java.util.List;
 /**
  * 员工（登录用户）Mapper，对应 {@code user} 表。
  *
- * <p>SQL 统一定义在本接口的注解上，不再与 EmpMapper.xml 重复。原 XML 中的
- * {@code hire_date = #{hireDate}} 精确匹配日期、{@code employee} 表名等
- * 与当前表结构不符的定义已废弃。
+ * <p><b>SQL 分布在注解与 XML 两处，两者按方法名互补、不重叠</b>（MyBatis 对同一
+ * namespace 下的重复 statement id 会直接启动失败，所以「两处都有」是不可能的）：
+ * <ul>
+ *   <li>本接口注解：{@link #getById}、{@link #updateLastLoginAt}、{@link #countByUsername}
+ *       —— 都是两行以内、无动态条件的短 SQL</li>
+ *   <li>{@code resources/mapper/EmpMapper.xml}：{@code list}、{@code insert}、
+ *       {@code delete}、{@code update} —— 含 {@code <if>} 动态条件或多列插入</li>
+ * </ul>
+ * 这是项目的统一约定：注解块跨度 &gt; 2 行就必须挪到 XML。
+ *
+ * <p>⚠️ XML 里引用了 {@code avatar / gender / hire_date} 三列，而 {@code user} 表
+ * 曾经<b>没有</b>这三列（它们只在遗留的 employee 表上），导致新增员工与带条件筛选
+ * 直接 500 {@code Unknown column}。已于 2026-09-22 由
+ * {@code Website/database/mysql/07_add_user_profile_columns.sql} 补齐。
+ * 改动本接口或 XML 时注意：这类「列名只出现在 SQL 文本里」的错误编译期和单测都发现不了，
+ * 必须跑真实接口。
  */
 @Mapper
 public interface EmpMapper {
 
-    /** 员工列表，按名称模糊 / 角色 / 状态筛选。 */
+    /**
+     * 员工列表，按名称模糊 / 入职日期 / 最后登录时间筛选。
+     *
+     * <p>SQL 在 {@code EmpMapper.xml}（含 {@code <if>} 动态条件，超过注解可读范围）。
+     */
     List<Emp> list(@Param("name") String name,
                    @Param("gender") String gender,
                    @Param("hireDate") LocalDateTime hireDate,
                    @Param("lastLoginAt") LocalDateTime lastLoginAt);
 
-    /** 新增员工，密码以盐值 + 摘要形式存储。 */
+    /**
+     * 新增员工，密码以盐值 + 摘要形式存储。
+     *
+     * <p>SQL 在 {@code EmpMapper.xml}。
+     */
     void insert(Emp emp);
 
-    /** 批量删除。 */
+    /**
+     * 批量删除。
+     *
+     * <p>SQL 在 {@code EmpMapper.xml}。
+     */
     void delete(@Param("ids") List<String> ids);
 
     /** 按主键查询。 */
     @Select("select * from `user` where id = #{id}")
     Emp getById(String id);
 
-    /** 更新员工信息。 */
+    /**
+     * 更新员工信息。
+     *
+     * <p>SQL 在 {@code EmpMapper.xml}：改密时必须同时写入盐值与摘要，
+     * 不允许出现「只写 password_hash 不写 password_salt」的中间态。
+     */
     void update(Emp emp);
 
     /**
