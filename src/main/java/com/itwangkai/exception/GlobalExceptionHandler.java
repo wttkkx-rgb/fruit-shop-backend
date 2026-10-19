@@ -5,10 +5,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -62,6 +64,50 @@ public class GlobalExceptionHandler {
         log.warn("接口不存在：{}", exception.getMessage());
 
         return Result.error("接口不存在，请检查请求地址是否正确");
+    }
+
+    /**
+     * 请求参数 / 请求体格式错误。
+     *
+     * <p>这两个异常的 message 都是 Spring 内部文案，含
+     * {@code java.lang.Integer}、{@code CustomerController.updateProfile(...)}
+     * 这类类名与方法签名。它们本身是 {@link RuntimeException} 的子类，
+     * 若不单独拦下会落进 {@link #handleRuntimeException} 被原样透传给前端 ——
+     * 既是信息泄露，对用户也完全不可读。
+     *
+     * <p>语义上属于客户端问题，返回 400 而不是 200。
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result handleArgumentTypeMismatch(MethodArgumentTypeMismatchException exception) {
+        log.warn("参数类型不匹配：name={} value={} requiredType={}",
+                exception.getName(), exception.getValue(),
+                exception.getRequiredType() == null
+                        ? null : exception.getRequiredType().getSimpleName());
+
+        return Result.error("参数 " + exception.getName()
+                + " 格式不正确" + typeHint(exception.getRequiredType()));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result handleMessageNotReadable(HttpMessageNotReadableException exception) {
+        log.warn("请求体解析失败：{}", exception.getMessage());
+
+        return Result.error("请求体格式不正确，请检查提交的数据是否为合法 JSON");
+    }
+
+    private static String typeHint(Class<?> requiredType) {
+        if (requiredType == null) {
+            return "";
+        }
+
+        return switch (requiredType.getSimpleName()) {
+            case "Integer", "Long", "Short", "Byte", "Double", "Float", "BigDecimal" -> "，应为数字";
+            case "Boolean" -> "，应为 true 或 false";
+            case "LocalDate", "LocalDateTime" -> "，应为合法的日期时间";
+            default -> "";
+        };
     }
 
     @ExceptionHandler(DuplicateKeyException.class)

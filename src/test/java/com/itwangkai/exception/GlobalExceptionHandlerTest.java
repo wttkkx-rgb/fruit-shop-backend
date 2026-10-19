@@ -4,11 +4,14 @@ import com.itwangkai.pojo.Result;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -115,6 +118,73 @@ class GlobalExceptionHandlerTest {
         assertTrue(handles(NoResourceFoundException.class));
         // 通用兜底仍然在，用来接住真正未预期的异常
         assertTrue(handles(Exception.class));
+    }
+
+    // ---------- 参数 / 请求体格式错误：400 ----------
+
+    @Test
+    void 参数类型不匹配返回400而不是200() throws Exception {
+        assertEquals(HttpStatus.BAD_REQUEST,
+                responseStatusOf("handleArgumentTypeMismatch",
+                        MethodArgumentTypeMismatchException.class));
+    }
+
+    @Test
+    void 参数类型不匹配的文案要说清是哪个参数且不泄露类名() {
+        Result result = handler.handleArgumentTypeMismatch(
+                new MethodArgumentTypeMismatchException("abc", Integer.class, "page", null, null));
+
+        assertEquals(0, result.getCode());
+        assertTrue(result.getMsg().contains("page"), "文案要说清是哪个参数：" + result.getMsg());
+        assertTrue(result.getMsg().contains("数字"), "文案要提示期望的类型：" + result.getMsg());
+
+        // Spring 原始文案长这样：
+        // Method parameter 'page': Failed to convert value of type 'java.lang.String'
+        // to required type 'java.lang.Integer'
+        assertFalse(result.getMsg().contains("java.lang"),
+                "不能把类名回给前端：" + result.getMsg());
+        assertFalse(result.getMsg().contains("Failed to convert"),
+                "不能把 Spring 原文回给前端：" + result.getMsg());
+        assertFalse(result.getMsg().contains("For input string"),
+                "不能把 Spring 原文回给前端：" + result.getMsg());
+    }
+
+    @Test
+    void 请求体解析失败返回400且不泄露原文() throws Exception {
+        assertEquals(HttpStatus.BAD_REQUEST,
+                responseStatusOf("handleMessageNotReadable",
+                        HttpMessageNotReadableException.class));
+
+        Result result = handler.handleMessageNotReadable(
+                new HttpMessageNotReadableException("JSON parse error: Unexpected character",
+                        new EmptyHttpInputMessage()));
+
+        assertEquals(0, result.getCode());
+        assertFalse(result.getMsg().contains("JSON parse error"), result.getMsg());
+        assertFalse(result.getMsg().contains("JsonToken"), result.getMsg());
+        assertTrue(result.getMsg().contains("请求体"), result.getMsg());
+    }
+
+    @Test
+    void 参数格式异常被专门的handler接住而不是通用兜底() throws Exception {
+        // 这两个异常都是 RuntimeException 的子类，没有专门 handler 就会被
+        // handleRuntimeException 的 getMessage() 原样透传
+        assertTrue(handles(MethodArgumentTypeMismatchException.class));
+        assertTrue(handles(HttpMessageNotReadableException.class));
+    }
+
+    /** 只为构造 HttpMessageNotReadableException 用，不关心内容。 */
+    private static final class EmptyHttpInputMessage implements HttpInputMessage {
+
+        @Override
+        public java.io.InputStream getBody() {
+            return java.io.InputStream.nullInputStream();
+        }
+
+        @Override
+        public HttpHeaders getHeaders() {
+            return new HttpHeaders();
+        }
     }
 
     // ---------- 原有行为不能变 ----------
