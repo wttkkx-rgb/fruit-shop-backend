@@ -56,11 +56,11 @@ public class OrderService {
                 merchantId, normalizedKeyword, orderStatus, paymentStatus);
         statistics.put("totalCount", total);
         statistics.put("pendingShipmentCount", orderMapper.countByFilterAndStatus(
-                merchantId, normalizedKeyword, "pendingShipment", paymentStatus));
+                merchantId, normalizedKeyword, "pendingShipment", paymentStatus, orderStatus));
         statistics.put("shippedCount", orderMapper.countByFilterAndStatus(
-                merchantId, normalizedKeyword, "shipped", paymentStatus));
+                merchantId, normalizedKeyword, "shipped", paymentStatus, orderStatus));
         statistics.put("completedCount", orderMapper.countByFilterAndStatus(
-                merchantId, normalizedKeyword, "completed", paymentStatus));
+                merchantId, normalizedKeyword, "completed", paymentStatus, orderStatus));
 
         return Map.of(
                 "statistics", statistics,

@@ -40,11 +40,17 @@ public interface OrderMapper {
 
     /**
      * 统计筛选结果中某个订单状态的数量，用于订单页顶部统计卡片。
+     *
+     * <p>{@code orderStatus} 是「卡片自己要统计的那个状态」，
+     * {@code filterOrderStatus} 是「页面上订单状态下拉选的筛选值」。
+     * 页面上选中某个状态时，只有对应那张卡片有数，其余归零 ——
+     * 这样卡片数字与表格内容始终是同一批数据。
      */
     long countByFilterAndStatus(@Param("merchantId") String merchantId,
                                 @Param("keyword") String keyword,
                                 @Param("orderStatus") String orderStatus,
-                                @Param("paymentStatus") String paymentStatus);
+                                @Param("paymentStatus") String paymentStatus,
+                                @Param("filterOrderStatus") String filterOrderStatus);
 
     /**
      * 按订单 ID 批量查询订单，结果顺序由调用方按传入 ID 顺序重排。

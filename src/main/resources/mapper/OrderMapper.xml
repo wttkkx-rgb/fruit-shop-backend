@@ -58,6 +58,9 @@
         select count(*) from orders
         where merchant_id = #{merchantId}
         and order_status = #{orderStatus}
+        <if test="filterOrderStatus != null and filterOrderStatus != ''">
+            and order_status = #{filterOrderStatus}
+        </if>
         <if test="paymentStatus != null and paymentStatus != ''">
             and payment_status = #{paymentStatus}
         </if>
