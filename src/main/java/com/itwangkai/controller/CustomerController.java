@@ -43,19 +43,45 @@ public class CustomerController {
     @PutMapping("/{id}/profile")
     public Result updateProfile(
             @PathVariable String id,
-            @RequestBody Map<String, Object> body) {
-        String memberLevel = body == null ? null : String.valueOf(body.get("memberLevel"));
-        String status = body == null ? null : String.valueOf(body.get("status"));
-        String remark = body == null ? null : String.valueOf(body.get("remark"));
-
-        @SuppressWarnings("unchecked")
-        List<String> tags = body == null ? null : (List<String>) body.get("tags");
-
-        @SuppressWarnings("unchecked")
-        List<String> preferredCategories = body == null
-                ? null : (List<String>) body.get("preferredCategories");
-
+            @RequestBody(required = false) Map<String, Object> body) {
         return Result.success(customerService.updateProfile(
-                id, memberLevel, status, tags, preferredCategories, remark));
+                id,
+                textField(body, "memberLevel"),
+                textField(body, "status"),
+                listField(body, "tags"),
+                listField(body, "preferredCategories"),
+                textField(body, "remark")));
+    }
+
+    /**
+     * 取字符串字段；键不存在或值为 null 时返回 null，语义是「本次不修改」。
+     *
+     * <p>⚠️ 不能用 {@code String.valueOf(body.get(key))}：键缺失时它返回的是
+     * 四个字母 {@code "null"}，会被当成真实值写进库。客户备注曾因此被写成
+     * {@code null}，会员等级则撞 enum 约束报「数据库操作失败」。
+     */
+    private static String textField(Map<String, Object> body, String key) {
+        Object value = body == null ? null : body.get(key);
+
+        return value == null ? null : String.valueOf(value).trim();
+    }
+
+    /**
+     * 取字符串数组字段；键不存在或不是数组时返回 null，语义是「本次不修改」。
+     *
+     * <p>显式传空数组才是「清空」，两者必须区分开 —— 否则一个只改会员等级的
+     * 请求会把该客户的标签和偏好全部删掉。
+     */
+    private static List<String> listField(Map<String, Object> body, String key) {
+        Object value = body == null ? null : body.get(key);
+
+        if (!(value instanceof List<?> list)) {
+            return null;
+        }
+
+        return list.stream()
+                .filter(java.util.Objects::nonNull)
+                .map(String::valueOf)
+                .toList();
     }
 }

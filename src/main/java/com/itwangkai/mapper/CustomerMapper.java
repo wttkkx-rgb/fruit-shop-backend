@@ -49,10 +49,16 @@ public interface CustomerMapper {
     Customer getById(@Param("merchantId") String merchantId,
                      @Param("id") String id);
 
-    void updateProfile(@Param("merchantId") String merchantId,
-                       @Param("id") String id,
-                       @Param("memberLevel") String memberLevel,
-                       @Param("status") String status,
-                       @Param("remark") String remark,
-                       @Param("updateTime") LocalDateTime updateTime);
+    /**
+     * 按需更新客户资料。
+     *
+     * <p>memberLevel / status / remark 传 null 表示「保持原值」，SQL 用动态 set 拼装；
+     * 返回受影响行数，供调用方校验是否真的写到了数据。
+     */
+    int updateProfile(@Param("merchantId") String merchantId,
+                      @Param("id") String id,
+                      @Param("memberLevel") String memberLevel,
+                      @Param("status") String status,
+                      @Param("remark") String remark,
+                      @Param("updateTime") LocalDateTime updateTime);
 }

@@ -90,8 +90,24 @@
         </if>
     </select>
 
+    <!-- 按需更新：只有调用方真的传了某个字段才写它，null 表示保持原值。
+         不能用无条件 set —— controller 取字段时若用了 String.valueOf(null)，
+         会得到字面量 "null"，既把备注写脏，又会撞 member_level 的 enum 约束。 -->
     <update id="updateProfile">
-        update customer set member_level = #{memberLevel}, status = #{status}, remark = #{remark}, update_time = #{updateTime} where id = #{id} and merchant_id = #{merchantId}
+        update customer
+        <set>
+            <if test="memberLevel != null and memberLevel != ''">
+                member_level = #{memberLevel},
+            </if>
+            <if test="status != null and status != ''">
+                status = #{status},
+            </if>
+            <if test="remark != null">
+                remark = #{remark},
+            </if>
+            update_time = #{updateTime}
+        </set>
+        where id = #{id} and merchant_id = #{merchantId}
     </update>
 
 </mapper>

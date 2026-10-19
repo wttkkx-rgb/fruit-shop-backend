@@ -29,6 +29,13 @@ import java.util.stream.Collectors;
 @Service
 public class CustomerService {
 
+    /** 对应 customer.member_level 的 enum 取值。 */
+    private static final Set<String> MEMBER_LEVELS =
+            Set.of("vip", "gold", "silver", "normal");
+
+    /** 对应 customer.status 的 enum 取值。 */
+    private static final Set<String> CUSTOMER_STATUSES = Set.of("active", "inactive");
+
     @Autowired
     private CustomerMapper customerMapper;
 
@@ -99,17 +106,44 @@ public class CustomerService {
             throw new RuntimeException("客户不存在");
         }
 
-        customerMapper.updateProfile(
-                MerchantContext.merchantId(), id, memberLevel, status,
-                remark == null ? "" : remark, LocalDateTime.now());
+        String safeLevel = blankToNull(memberLevel);
+        String safeStatus = blankToNull(status);
+
+        // 先挡在业务层，否则 'null' / 任意字符串会撞 enum 约束，
+        // 落到 DataAccessException 变成一句「数据库操作失败」，看不出是哪个字段错了。
+        if (safeLevel != null && !MEMBER_LEVELS.contains(safeLevel)) {
+            throw new RuntimeException("会员等级不合法：" + safeLevel);
+        }
+
+        if (safeStatus != null && !CUSTOMER_STATUSES.contains(safeStatus)) {
+            throw new RuntimeException("客户状态不合法：" + safeStatus);
+        }
+
+        int updated = customerMapper.updateProfile(
+                MerchantContext.merchantId(), id, safeLevel, safeStatus,
+                remark, LocalDateTime.now());
+
+        if (updated == 0) {
+            throw new RuntimeException("客户资料更新失败，请重试");
+        }
 
         LocalDateTime now = LocalDateTime.now();
 
-        // 标签与偏好是「全量替换」语义：先删旧再插新，故必须包在事务里
-        replaceTags(id, tags, now);
-        replacePreferences(id, preferredCategories, now);
+        // 标签与偏好是「全量替换」语义：null 表示本次不改，只有显式传了数组才替换。
+        // 若无条件替换，一个只改会员等级的请求会把该客户的标签和偏好全部删光。
+        if (tags != null) {
+            replaceTags(id, tags, now);
+        }
+
+        if (preferredCategories != null) {
+            replacePreferences(id, preferredCategories, now);
+        }
 
         return detail(id);
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private void replaceTags(String customerId, List<String> tags, LocalDateTime now) {
