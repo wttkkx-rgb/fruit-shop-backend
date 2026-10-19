@@ -16,6 +16,12 @@
                 o.order_no like concat('%', #{keyword}, '%')
                 or o.customer_name like concat('%', #{keyword}, '%')
                 or o.customer_phone like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from order_product op
+                    where op.merchant_id = #{merchantId}
+                    and op.order_id = o.id
+                    and op.name like concat('%', #{keyword}, '%')
+                )
             )
         </if>
         order by o.created_at desc, o.id
@@ -34,6 +40,12 @@
                 o.order_no like concat('%', #{keyword}, '%')
                 or o.customer_name like concat('%', #{keyword}, '%')
                 or o.customer_phone like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from order_product op
+                    where op.merchant_id = #{merchantId}
+                    and op.order_id = o.id
+                    and op.name like concat('%', #{keyword}, '%')
+                )
             )
         </if>
     </select>
@@ -54,6 +66,12 @@
                 o.order_no like concat('%', #{keyword}, '%')
                 or o.customer_name like concat('%', #{keyword}, '%')
                 or o.customer_phone like concat('%', #{keyword}, '%')
+                or exists (
+                    select 1 from order_product op
+                    where op.merchant_id = #{merchantId}
+                    and op.order_id = o.id
+                    and op.name like concat('%', #{keyword}, '%')
+                )
             )
         </if>
     </select>

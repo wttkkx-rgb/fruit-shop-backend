@@ -29,7 +29,9 @@ public interface OrderMapper {
     /**
      * 按筛选条件统计订单数，供分页统计使用，避免把全表捞进内存。
      *
-     * <p>关键字在库里按「订单号 / 客户姓名 / 客户电话」三列模糊匹配。
+     * <p>关键字在库里按「订单号 / 客户姓名 / 客户电话 / 下单商品名」四路模糊匹配。
+     * 商品名走 {@code order_product} 的 EXISTS 子查询而不是 join：
+     * 一单多商品时 join 会让同一订单出现多行，count 与 list 一起被放大。
      */
     long countByFilter(@Param("merchantId") String merchantId,
                        @Param("keyword") String keyword,
