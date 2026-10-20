@@ -32,6 +32,9 @@ public class InventoryService {
     @Autowired
     private StockRecordMapper stockRecordMapper;
 
+    @Autowired
+    private NotificationService notificationService;
+
     /**
      * 库存列表。
      *
@@ -175,6 +178,10 @@ public class InventoryService {
         record.setCreatedAt(now);
 
         stockRecordMapper.insert(record);
+
+        // 跨过预警线（或刚售罄）时给商家一条通知。放在同一事务里：
+        // 库存已经改了却不提醒，比多一条通知糟得多。
+        notificationService.notifyStockChanged(product, before, after);
 
         Product updated = productMapper.getById(MerchantContext.merchantId(), productId);
 

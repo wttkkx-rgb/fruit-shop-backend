@@ -12,6 +12,15 @@ import java.util.List;
 @Mapper
 public interface NotificationMapper {
 
+    /**
+     * 写入一条通知。
+     *
+     * <p>这张表原来<b>只有读没有写</b>：25 行全是种子数据，运行期没有任何
+     * insert 路径，于是「新订单 / 低库存 / 新售后」这些提醒永远不会产生，
+     * 顶栏铃铛看到的永远是初始化时的那批历史数据。
+     */
+    void insert(Notification notification);
+
     @Select("select * from notification where merchant_id = #{merchantId} order by created_at desc")
     List<Notification> list(String merchantId);
 

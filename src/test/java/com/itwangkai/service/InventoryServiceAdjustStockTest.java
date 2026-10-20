@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -54,6 +55,9 @@ class InventoryServiceAdjustStockTest {
 
     @Mock
     private StockRecordMapper stockRecordMapper;
+
+    @Mock
+    private NotificationService notificationService;
 
     @InjectMocks
     private InventoryService inventoryService;
@@ -95,6 +99,15 @@ class InventoryServiceAdjustStockTest {
     private void assertNoWrite() {
         verify(productMapper, never()).updateStock(anyString(), anyString(), any(), any());
         verify(stockRecordMapper, never()).insert(any());
+        verify(notificationService, never()).notifyStockChanged(any(), anyInt(), anyInt());
+    }
+
+    /** 库存改完要通知服务判断要不要发预警，参数是调整前后的库存。 */
+    @Test
+    void notifiesNotificationServiceWithBeforeAndAfter() {
+        inventoryService.adjustStock(PRODUCT_ID, "increase", 5, "补货", OPERATOR);
+
+        verify(notificationService).notifyStockChanged(any(), eq(10), eq(15));
     }
 
     @Test

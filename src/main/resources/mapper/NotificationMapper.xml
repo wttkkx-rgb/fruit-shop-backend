@@ -23,5 +23,13 @@
             and read_flag = #{read}
         </if>
     </select>
+    <insert id="insert">
+        insert into notification
+            (id, merchant_id, user_id, title, content, type,
+             target_id, target_path, read_flag, created_at)
+        values
+            (#{id}, #{merchantId}, #{userId}, #{title}, #{content}, #{type},
+             #{targetId}, #{targetPath}, false, #{createdAt})
+    </insert>
 
 </mapper>

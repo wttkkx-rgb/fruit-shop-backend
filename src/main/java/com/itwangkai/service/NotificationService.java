@@ -3,6 +3,8 @@ package com.itwangkai.service;
 import com.itwangkai.common.MerchantContext;
 import com.itwangkai.mapper.NotificationMapper;
 import com.itwangkai.pojo.Notification;
+import com.itwangkai.pojo.Product;
+import com.itwangkai.utils.IdUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -21,6 +23,14 @@ public class NotificationService {
 
     /** 单次返回的最大通知条数，防止前端传超大 limit 变相全量拉取。 */
     private static final int MAX_LIMIT = 500;
+
+    /**
+     * 低库存预警线。
+     *
+     * <p>与 {@code ProductMapper.xml} 里 {@code stockStatus} 的判定保持一致
+     * （{@code stock < 10} 算预警）。这个值目前是写死的，改的时候两边一起改。
+     */
+    private static final int LOW_STOCK_THRESHOLD = 10;
 
     @Autowired
     private NotificationMapper notificationMapper;
@@ -76,6 +86,45 @@ public class NotificationService {
         result.put("unreadCount", 0);
 
         return result;
+    }
+
+    /**
+     * 库存变动后写预警通知。
+     *
+     * <p>触发条件只看「这一次调整是否跨过阈值」，不是「当前库存低不低」：
+     * 一个库存已经是 3 的商品，每调一次就写一条通知，铃铛会被同一个商品刷屏。
+     *
+     * <p>售罄（0）单独给一条，因为它的处置动作是「立刻补货/下架」，
+     * 比「快没了」更紧急；两档只报一次，取更严重的那个。
+     *
+     * <p>由 {@code InventoryService.adjustStock} 在同一个事务里调用。
+     */
+    public void notifyStockChanged(Product product, int before, int after) {
+        String title;
+        String content;
+
+        if (after == 0 && before > 0) {
+            title = "商品已售罄：" + product.getName();
+            content = "库存已归零，无法继续售卖，请尽快补货或先下架。";
+        } else if (after < LOW_STOCK_THRESHOLD && before >= LOW_STOCK_THRESHOLD) {
+            title = "库存预警：" + product.getName();
+            content = "当前库存 " + after + "，低于预警线 " + LOW_STOCK_THRESHOLD + "，请及时补货。";
+        } else {
+            return;
+        }
+
+        Notification notification = new Notification();
+        notification.setId(IdUtils.next("NTF"));
+        notification.setMerchantId(MerchantContext.merchantId());
+        notification.setTitle(title);
+        notification.setContent(content);
+        notification.setType("stock");
+        notification.setTargetId(product.getId());
+        notification.setTargetPath("/merchant/inventory/" + product.getId() + "/edit");
+        notification.setReadFlag(false);
+        notification.setCreatedAt(LocalDateTime.now());
+
+        notificationMapper.insert(notification);
     }
 
     private String relativeTime(LocalDateTime time) {
