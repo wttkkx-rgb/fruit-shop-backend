@@ -19,6 +19,16 @@ public class OssService {
     private OssProperties ossProperties;
 
     /**
+     * OSS 是否配置完整。
+     *
+     * <p>供上传接口决定走 OSS 还是本地存储：没配凭据时不该直接报错，
+     * 演示环境应该还能上传图片。
+     */
+    public boolean configured() {
+        return ossProperties.configured();
+    }
+
+    /**
      * 上传图片到 OSS，返回可访问的图片地址
      */
     public String upload(MultipartFile image, String extension) {

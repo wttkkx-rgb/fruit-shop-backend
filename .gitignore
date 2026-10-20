@@ -46,3 +46,6 @@ build/
 **/application-local.properties
 **/application-local.yml
 **/application-local.yaml
+
+### 本地上传的图片（OSS 未配置时落盘在这里）###
+data/
