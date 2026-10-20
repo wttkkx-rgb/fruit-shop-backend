@@ -21,6 +21,11 @@ import java.util.Map;
 @Service
 public class InventoryService {
 
+    /** {@code stock_record.reason} 是 {@code varchar(100)}，超长会被 MySQL 截断报错。 */
+    private static final int REASON_MAX_LENGTH = 100;
+
+    private static final String TYPE_SET = "set";
+
     @Autowired
     private ProductMapper productMapper;
 
@@ -107,6 +112,15 @@ public class InventoryService {
                 "rows", paged.getResult());
     }
 
+    /**
+     * 库存调整。
+     *
+     * <p>⚠️ 入参校验必须放在任何写库动作之前。{@code stock_record} 的
+     * {@code reason} 是 {@code varchar(100) NOT NULL}、{@code quantity} 是
+     * {@code int unsigned}：不先挡住，「没传原因」会在 insert 时撞 NOT NULL
+     * 变成一句「数据库操作失败」，超长原因撞截断、负数撞 unsigned 越界，
+     * 三种情况用户都看不出到底哪里填错了。
+     */
     @Transactional
     public Map<String, Object> adjustStock(String productId, String adjustmentType,
                                            Integer quantity, String reason, String operator) {
@@ -116,8 +130,13 @@ public class InventoryService {
             throw new RuntimeException("商品不存在");
         }
 
+        validateAdjustment(adjustmentType, quantity, reason);
+
+        // 接口层已经 trim 过一遍，但业务层是公开方法，别指望调用方替我们清空白
+        String normalizedReason = reason.trim();
+
         int before = product.getStock() == null ? 0 : product.getStock();
-        int numberQuantity = quantity == null ? 0 : quantity;
+        int numberQuantity = quantity;
         int after;
 
         switch (adjustmentType) {
@@ -151,7 +170,7 @@ public class InventoryService {
         record.setQuantity(numberQuantity);
         record.setBeforeStock(before);
         record.setAfterStock(after);
-        record.setReason(reason);
+        record.setReason(normalizedReason);
         record.setOperator(operator);
         record.setCreatedAt(now);
 
@@ -160,6 +179,39 @@ public class InventoryService {
         Product updated = productMapper.getById(MerchantContext.merchantId(), productId);
 
         return Map.of("product", updated, "record", record);
+    }
+
+    /**
+     * 库存调整的入参校验。
+     *
+     * <p>{@code set} 允许 0（把库存清零），加减则必须是正数 —— 负数会让
+     * {@code adjustment_label} 写着「增加库存」而实际在减，记录与事实相反。
+     */
+    private static void validateAdjustment(String adjustmentType, Integer quantity, String reason) {
+        if (adjustmentType == null) {
+            throw new IllegalArgumentException("调整方式不能为空");
+        }
+
+        if (quantity == null) {
+            throw new IllegalArgumentException("调整数量不能为空");
+        }
+
+        if (TYPE_SET.equals(adjustmentType)) {
+            if (quantity < 0) {
+                throw new IllegalArgumentException("调整后的库存不能小于 0");
+            }
+        } else if (quantity <= 0) {
+            throw new IllegalArgumentException("调整数量必须大于 0");
+        }
+
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("调整原因不能为空");
+        }
+
+        if (reason.length() > REASON_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "调整原因不能超过 " + REASON_MAX_LENGTH + " 个字符");
+        }
     }
 
     /**
