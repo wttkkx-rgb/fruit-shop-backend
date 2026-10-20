@@ -2123,7 +2123,7 @@ Expected: 列与表均存在。
 - [ ] **Step 2: 带 Key 重启后端**
 
 ```powershell
-$env:DEEPSEEK_API_KEY = 'sk-255d98793d9f4848a2d616c3717238b7'
+$env:DEEPSEEK_API_KEY = '<your-deepseek-api-key>'
 .\mvnw.cmd spring-boot:run
 ```
 
