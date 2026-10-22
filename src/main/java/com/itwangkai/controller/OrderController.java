@@ -21,9 +21,10 @@ public class OrderController {
     public Result page(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer pageSize,
-            String keyword, String orderStatus, String paymentStatus) {
+            String keyword, String orderStatus, String paymentStatus,
+            String sortField, String sortOrder) {
         return Result.success(orderService.page(
-                keyword, orderStatus, paymentStatus, page, pageSize));
+                keyword, orderStatus, paymentStatus, page, pageSize, sortField, sortOrder));
     }
 
     @GetMapping("/{id}")

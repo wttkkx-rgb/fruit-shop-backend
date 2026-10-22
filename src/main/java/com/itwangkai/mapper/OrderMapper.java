@@ -24,7 +24,8 @@ public interface OrderMapper {
                              @Param("orderStatus") String orderStatus,
                              @Param("paymentStatus") String paymentStatus,
                              @Param("offset") int offset,
-                             @Param("pageSize") int pageSize);
+                             @Param("pageSize") int pageSize,
+                             @Param("orderBy") String orderBy);
 
     /**
      * 按筛选条件统计订单数，供分页统计使用，避免把全表捞进内存。

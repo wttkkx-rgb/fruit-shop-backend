@@ -28,9 +28,10 @@ public class ProductController {
     public Result page(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer pageSize,
-            String keyword, String status, String stockStatus) {
+            String keyword, String status, String stockStatus,
+            String sortField, String sortOrder) {
         return Result.success(productService.page(
-                keyword, status, stockStatus, page, pageSize));
+                keyword, status, stockStatus, page, pageSize, sortField, sortOrder));
     }
 
     @GetMapping("/{id}")

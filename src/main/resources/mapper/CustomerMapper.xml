@@ -6,6 +6,19 @@
 
     <select id="listByFilter" resultType="com.itwangkai.pojo.Customer">
         select c.* from customer c
+        <!-- 按「订单数量 / 累计消费」排序时，这两个值不在 customer 表上，
+             得 join 一个按 customer_id 聚合 orders 的子查询。
+             只在带排序参数时才 join，默认排序的查询计划保持原样。 -->
+        <if test="orderBy != null">
+            left join (
+                select customer_id as agg_customer_id,
+                       count(*) as agg_order_count,
+                       coalesce(sum(total_amount), 0) as agg_total_spent
+                from orders
+                where merchant_id = #{merchantId}
+                group by customer_id
+            ) o on o.agg_customer_id = c.id
+        </if>
         where c.merchant_id = #{merchantId}
         <if test="keyword != null and keyword != ''">
             and (
@@ -26,7 +39,17 @@
         <if test="status != null and status != ''">
             and c.status = #{status}
         </if>
-        order by c.update_time desc, c.id
+        <!-- orderBy 由 SortSpec 从白名单常量表拼出来，请求参数只用于查表，
+             不会被拼进 SQL 文本，所以这里的 ${} 不是注入点。
+             没传排序时保持改动前的默认次序。 -->
+        <choose>
+            <when test="orderBy != null">
+                order by ${orderBy}
+            </when>
+            <otherwise>
+                order by c.update_time desc, c.id
+            </otherwise>
+        </choose>
     </select>
 
     <select id="countByFilter" resultType="long">

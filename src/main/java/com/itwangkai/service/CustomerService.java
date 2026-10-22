@@ -12,6 +12,7 @@ import com.itwangkai.pojo.CustomerPreference;
 import com.itwangkai.pojo.CustomerTag;
 import com.itwangkai.utils.IdUtils;
 import com.itwangkai.utils.PageQuery;
+import com.itwangkai.utils.SortSpec;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +37,17 @@ public class CustomerService {
     /** 对应 customer.status 的 enum 取值。 */
     private static final Set<String> CUSTOMER_STATUSES = Set.of("active", "inactive");
 
+    /**
+     * 客户列表可排序字段：前端字段名 -> SQL 列表达式。
+     *
+     * <p>这两个值都不是 customer 表上的列，而是按 customer_id 聚合 orders 得来的。
+     * 为了让「全量排序」生效，CustomerMapper.listByFilter 在带排序时会
+     * left join 一个分组子查询（别名为 o），列表达式指向它的输出列。
+     */
+    private static final SortSpec SORT_SPEC = SortSpec.of(Map.of(
+            "orderCount", "o.agg_order_count",
+            "totalSpent", "o.agg_total_spent"));
+
     @Autowired
     private CustomerMapper customerMapper;
 
@@ -55,15 +67,20 @@ public class CustomerService {
      * 标签、偏好用三次批量查询补齐，避免对每条客户单独回查。
      */
     public Map<String, Object> page(String keyword, String memberLevel,
-                                    String status, int page, int pageSize) {
+                                    String status, int page, int pageSize,
+                                    String sortField, String sortOrder) {
         String merchantId = MerchantContext.merchantId();
         String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
+
+        // 排序字段走白名单换算成列表达式；不传或写错时为 null，
+        // XML 会回落到 update_time desc，与加排序功能之前完全一致。
+        String orderBy = SORT_SPEC.resolve(sortField, sortOrder, "c.id");
 
         PageQuery query = PageQuery.of(page, pageSize);
         PageHelper.startPage(query.page(), query.pageSize());
 
         List<Customer> rows = customerMapper.listByFilter(
-                merchantId, normalizedKeyword, memberLevel, status);
+                merchantId, normalizedKeyword, memberLevel, status, orderBy);
 
         Page<Customer> paged = (Page<Customer>) rows;
 

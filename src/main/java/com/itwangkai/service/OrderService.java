@@ -9,6 +9,7 @@ import com.itwangkai.pojo.Order;
 import com.itwangkai.pojo.OrderProduct;
 import com.itwangkai.pojo.Shipping;
 import com.itwangkai.utils.PageQuery;
+import com.itwangkai.utils.SortSpec;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -19,6 +20,10 @@ import java.util.stream.Collectors;
 
 @Service
 public class OrderService {
+
+    /** 列表可排序字段：前端字段名 -> SQL 列表达式。 */
+    private static final SortSpec SORT_SPEC = SortSpec.of(Map.of(
+            "totalAmount", "total_amount"));
 
     @Autowired
     private OrderMapper orderMapper;
@@ -39,15 +44,19 @@ public class OrderService {
      * 内存里 filter + subList，订单量上来后既是慢查询也是内存放大。
      */
     public Map<String, Object> page(String keyword, String orderStatus,
-                                    String paymentStatus, int page, int pageSize) {
+                                    String paymentStatus, int page, int pageSize,
+                                    String sortField, String sortOrder) {
         String merchantId = MerchantContext.merchantId();
         String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
 
         PageQuery query = PageQuery.of(page, pageSize);
 
+        // 排序下推 SQL：列头排序对全量数据生效，而不是只排当前页
+        String orderBy = SORT_SPEC.resolve(sortField, sortOrder, "id");
+
         List<Order> rows = orderMapper.listByFilter(
                 merchantId, normalizedKeyword, orderStatus, paymentStatus,
-                query.offset(), query.pageSize());
+                query.offset(), query.pageSize(), orderBy);
 
         fillProducts(rows);
 

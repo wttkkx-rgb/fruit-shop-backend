@@ -8,11 +8,13 @@ import com.itwangkai.pojo.PageResult;
 import com.itwangkai.pojo.Product;
 import com.itwangkai.utils.IdUtils;
 import com.itwangkai.utils.PageQuery;
+import com.itwangkai.utils.SortSpec;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class ProductService {
@@ -21,14 +23,28 @@ public class ProductService {
     private ProductMapper productMapper;
 
     /**
+     * 列表可排序字段：前端字段名 -> SQL 列表达式。
+     *
+     * <p>stock 允许为 null（历史数据），与筛选条件保持同一套 coalesce，
+     * 否则 null 行在升序里会全部排到最前面。
+     */
+    private static final SortSpec SORT_SPEC = SortSpec.of(Map.of(
+            "stock", "coalesce(stock, 0)"));
+
+    /**
      * 商品分页。
      *
      * <p>关键字、上架状态、库存状态三个筛选条件全部下推到 SQL，并用 PageHelper
      * 生成 LIMIT；原实现是 {@code productMapper.list()} 取全量后在内存里过滤分页。
      */
     public PageResult<Product> page(String keyword, String status,
-                                   String stockStatus, int page, int pageSize) {
+                                   String stockStatus, int page, int pageSize,
+                                   String sortField, String sortOrder) {
         PageQuery query = PageQuery.of(page, pageSize);
+
+        // 排序下推到 SQL，列头排序才是对全部数据生效的；
+        // 传空则回落到 update_time desc。
+        String orderBy = SORT_SPEC.resolve(sortField, sortOrder, "id");
 
         PageHelper.startPage(query.page(), query.pageSize());
 
@@ -36,7 +52,8 @@ public class ProductService {
                 MerchantContext.merchantId(),
                 PageQuery.normalizeKeyword(keyword),
                 status,
-                stockStatus);
+                stockStatus,
+                orderBy);
 
         Page<Product> paged = (Page<Product>) products;
 

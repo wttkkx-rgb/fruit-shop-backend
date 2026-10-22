@@ -26,7 +26,15 @@
                 )
             )
         </if>
-        order by created_at desc, id
+        <!-- orderBy 由 SortSpec 按白名单拼出，请求参数只用于查表，不进入 SQL 文本 -->
+        <choose>
+            <when test="orderBy != null">
+                order by ${orderBy}
+            </when>
+            <otherwise>
+                order by created_at desc, id
+            </otherwise>
+        </choose>
         limit #{offset}, #{pageSize}
     </select>
 

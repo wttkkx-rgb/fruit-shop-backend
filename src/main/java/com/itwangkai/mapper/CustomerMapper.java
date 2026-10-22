@@ -25,7 +25,8 @@ public interface CustomerMapper {
     List<Customer> listByFilter(@Param("merchantId") String merchantId,
                                 @Param("keyword") String keyword,
                                 @Param("memberLevel") String memberLevel,
-                                @Param("status") String status);
+                                @Param("status") String status,
+                                @Param("orderBy") String orderBy);
 
     /** 与 {@link #listByFilter} 同条件的总数。 */
     long countByFilter(@Param("merchantId") String merchantId,

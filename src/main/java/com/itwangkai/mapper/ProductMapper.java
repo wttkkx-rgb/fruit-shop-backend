@@ -26,7 +26,8 @@ public interface ProductMapper {
     List<Product> listByFilter(@Param("merchantId") String merchantId,
                                @Param("keyword") String keyword,
                                @Param("status") String status,
-                               @Param("stockStatus") String stockStatus);
+                               @Param("stockStatus") String stockStatus,
+                               @Param("orderBy") String orderBy);
 
     /** 分页总数，与 {@link #listByFilter} 使用同一套条件。 */
     long countByFilter(@Param("merchantId") String merchantId,

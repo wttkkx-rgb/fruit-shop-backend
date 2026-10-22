@@ -9,6 +9,7 @@ import com.itwangkai.pojo.Product;
 import com.itwangkai.pojo.StockRecord;
 import com.itwangkai.utils.IdUtils;
 import com.itwangkai.utils.PageQuery;
+import com.itwangkai.utils.SortSpec;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +21,16 @@ import java.util.Map;
 
 @Service
 public class InventoryService {
+
+    /**
+     * 列表可排序字段：前端字段名 -> SQL 列表达式。
+     *
+     * <p>库存管理页和库存预警页共用一个商品查询 SQL，两边的「当前库存」
+     * 列头排序都走这里。stock 允许为 null，与筛选条件保持同一套 coalesce。
+     */
+    private static final SortSpec SORT_SPEC = SortSpec.of(Map.of(
+            "stock", "coalesce(stock, 0)"));
+
 
     /** {@code stock_record.reason} 是 {@code varchar(100)}，超长会被 MySQL 截断报错。 */
     private static final int REASON_MAX_LENGTH = 100;
@@ -42,7 +53,8 @@ public class InventoryService {
      * 不再为了几个计数把整张商品表读进 JVM。
      */
     public Map<String, Object> inventoryList(String keyword, String stockStatus,
-                                             int page, int pageSize) {
+                                             int page, int pageSize,
+                                             String sortField, String sortOrder) {
         String merchantId = MerchantContext.merchantId();
         String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
 
@@ -50,7 +62,8 @@ public class InventoryService {
         PageHelper.startPage(query.page(), query.pageSize());
 
         List<Product> rows = productMapper.listByFilter(
-                merchantId, normalizedKeyword, null, stockStatus);
+                merchantId, normalizedKeyword, null, stockStatus,
+                SORT_SPEC.resolve(sortField, sortOrder, "id"));
 
         Page<Product> paged = (Page<Product>) rows;
 
@@ -75,7 +88,8 @@ public class InventoryService {
      * 因此这里用两次 COUNT 得出，而不是先取全量再在内存里数。
      */
     public Map<String, Object> lowStockList(String keyword, String warningStatus,
-                                            int page, int pageSize) {
+                                            int page, int pageSize,
+                                            String sortField, String sortOrder) {
         String merchantId = MerchantContext.merchantId();
         String normalizedKeyword = PageQuery.normalizeKeyword(keyword);
 
@@ -91,7 +105,8 @@ public class InventoryService {
         PageHelper.startPage(query.page(), query.pageSize());
 
         List<Product> rows = productMapper.listByFilter(
-                merchantId, normalizedKeyword, null, stockStatus);
+                merchantId, normalizedKeyword, null, stockStatus,
+                SORT_SPEC.resolve(sortField, sortOrder, "id"));
 
         Page<Product> paged = (Page<Product>) rows;
 

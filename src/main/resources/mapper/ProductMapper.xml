@@ -25,7 +25,15 @@
         <if test="stockStatus == 'warning'">
             and coalesce(stock, 0) &lt; 10
         </if>
-        order by update_time desc, id
+        <!-- orderBy 由 SortSpec 按白名单拼出，请求参数只用于查表，不进入 SQL 文本 -->
+        <choose>
+            <when test="orderBy != null">
+                order by ${orderBy}
+            </when>
+            <otherwise>
+                order by update_time desc, id
+            </otherwise>
+        </choose>
     </select>
 
     <select id="countByFilter" resultType="long">

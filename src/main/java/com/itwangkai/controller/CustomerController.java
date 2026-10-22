@@ -26,9 +26,10 @@ public class CustomerController {
     public Result page(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer pageSize,
-            String keyword, String memberLevel, String status) {
+            String keyword, String memberLevel, String status,
+            String sortField, String sortOrder) {
         return Result.success(customerService.page(
-                keyword, memberLevel, status, page, pageSize));
+                keyword, memberLevel, status, page, pageSize, sortField, sortOrder));
     }
 
     @GetMapping("/{id}")

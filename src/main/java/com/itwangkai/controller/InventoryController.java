@@ -26,18 +26,20 @@ public class InventoryController {
     public Result page(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer pageSize,
-            String keyword, String stockStatus) {
+            String keyword, String stockStatus,
+            String sortField, String sortOrder) {
         return Result.success(inventoryService.inventoryList(
-                keyword, stockStatus, page, pageSize));
+                keyword, stockStatus, page, pageSize, sortField, sortOrder));
     }
 
     @GetMapping("/low-stock")
     public Result lowStock(
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer pageSize,
-            String keyword, String warningStatus) {
+            String keyword, String warningStatus,
+            String sortField, String sortOrder) {
         return Result.success(inventoryService.lowStockList(
-                keyword, warningStatus, page, pageSize));
+                keyword, warningStatus, page, pageSize, sortField, sortOrder));
     }
 
     /**
