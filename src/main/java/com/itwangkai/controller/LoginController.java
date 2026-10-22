@@ -44,6 +44,10 @@ public class LoginController {
         // 出网前收敛一次，后续所有鉴权点就只需认两种取值
         claims.put(MerchantContext.CLAIM_ROLE, RoleUtils.normalize(e.getRole()));
         claims.put("avatar", e.getAvatar() == null ? "" : e.getAvatar());
+        // 管理员重置过密码的账号，登录时带上这个标记，前端据此强制改密。
+        // 用 Boolean.TRUE.equals 而不是直接放 Boolean：库里该列可能为 null（历史数据）。
+        claims.put(MerchantContext.CLAIM_MUST_CHANGE_PASSWORD,
+                Boolean.TRUE.equals(e.getMustChangePassword()));
 
         String jwt = JwtUtils.genJWT(claims);
 

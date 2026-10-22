@@ -31,11 +31,11 @@
         insert into `user` (
             id, merchant_id, username, password_salt, password_hash,
             name, avatar, gender, role, hire_date, last_login_at, status,
-            created_at, update_time
+            must_change_password, created_at, update_time
         ) values (
             #{id}, #{merchantId}, #{username}, #{passwordSalt}, #{passwordHash},
             #{name}, #{avatar}, #{gender}, #{role}, #{hireDate}, #{lastLoginAt}, #{status},
-            now(), now()
+            coalesce(#{mustChangePassword}, 0), now(), now()
         )
     </insert>
 
@@ -60,6 +60,12 @@
             <if test="passwordHash != null and passwordSalt != null">
                 password_salt = #{passwordSalt},
                 password_hash = #{passwordHash},
+            </if>
+            <!-- 重置密码时置 true，本人改密成功后置 false。
+                 用 Boolean 的 null 判断，不能写成 must_change_password = #{mustChangePassword}
+                 放在 <set> 外面，否则只改姓名时也会把标记刷成 null。 -->
+            <if test="mustChangePassword != null">
+                must_change_password = #{mustChangePassword},
             </if>
             update_time = now(),
         </set>

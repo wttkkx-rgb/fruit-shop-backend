@@ -149,4 +149,34 @@ class EmpControllerTest {
         assertEquals(1, controller.getById("USR0003").getCode());
         verify(empService).getById("USR0003");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void 重置密码接口把临时密码放在响应里并标记强制改密() {
+        MerchantContext.setRole("admin");
+        when(empService.resetPassword("USR0003")).thenReturn("Kp7mQxRt9nWz");
+
+        Result result = controller.resetPassword("USR0003");
+
+        assertEquals(1, result.getCode(), result.getMsg());
+
+        java.util.Map<String, Object> data = (java.util.Map<String, Object>) result.getData();
+
+        assertEquals("Kp7mQxRt9nWz", data.get("temporaryPassword"),
+                "临时密码必须回给管理员，否则没法转告员工");
+        assertEquals(Boolean.TRUE, data.get("mustChangePassword"),
+                "重置后必须提示前端该账号待改密");
+    }
+
+    @Test
+    void 重置密码接口把目标id透传给服务层() {
+        MerchantContext.setRole("admin");
+        when(empService.resetPassword("USR0007")).thenReturn("xxxxxxxxxxxx");
+
+        controller.resetPassword("USR0007");
+
+        // 不能传当前登录用户 id：那会变成「管理员重置自己」。
+        verify(empService).resetPassword("USR0007");
+        verify(empService, never()).resetPassword(CURRENT_USER);
+    }
 }

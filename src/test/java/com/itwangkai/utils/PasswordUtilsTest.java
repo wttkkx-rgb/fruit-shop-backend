@@ -2,7 +2,11 @@ package com.itwangkai.utils;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -75,6 +79,44 @@ class PasswordUtilsTest {
                 () -> PasswordUtils.hash(null, "password"));
         assertThrows(IllegalArgumentException.class,
                 () -> PasswordUtils.hash("salt", null));
+    }
+
+    // ------------------------------------------------------------------
+    // 临时密码（2026-10-22 替代前端写死的 '123456'）
+    // ------------------------------------------------------------------
+
+    @Test
+    void 临时密码长度为12位() {
+        assertEquals(12, PasswordUtils.generateTemporaryPassword().length());
+    }
+
+    @Test
+    void 临时密码不含易混字符() {
+        // 管理员要把这串念给员工或发微信，0/O、1/l/I 这类歧义会直接
+        // 变成一次「密码不对」的无效沟通。
+        for (int i = 0; i < 200; i++) {
+            String password = PasswordUtils.generateTemporaryPassword();
+
+            assertFalse(password.matches(".*[0O1lI].*"), "出现易混字符：" + password);
+            assertTrue(password.matches("[A-Za-z2-9]+"), "出现字符集外的字符：" + password);
+        }
+    }
+
+    @Test
+    void 临时密码每次都不同() {
+        Set<String> seen = new HashSet<>();
+
+        for (int i = 0; i < 500; i++) {
+            assertTrue(seen.add(PasswordUtils.generateTemporaryPassword()),
+                    "第 " + (i + 1) + " 次出现重复，随机源不合格");
+        }
+    }
+
+    @Test
+    void 临时密码不是旧的固定默认值() {
+        for (int i = 0; i < 50; i++) {
+            assertNotEquals("123456", PasswordUtils.generateTemporaryPassword());
+        }
     }
 
     private static String md5Hex(String input) throws Exception {

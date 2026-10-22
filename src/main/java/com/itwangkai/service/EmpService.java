@@ -36,6 +36,22 @@ public interface EmpService {
     // 更新员工
     void update(Emp emp);
 
+    /**
+     * 管理员重置员工密码。
+     *
+     * <p>临时密码由服务端随机生成，<b>明文只在本次返回值里出现一次</b>，
+     * 库里存的仍然是盐值 + 摘要。同时把 {@code must_change_password} 置为 true，
+     * 员工下次登录会被强制要求改密。
+     *
+     * <p>之所以不放在 {@link #update(Emp)} 里做：那个接口是通用的资料更新，
+     * 前端传什么密码就存什么密码，无法保证随机性 —— 这正是原先
+     * 前端写死 {@code '123456'} 的来源。
+     *
+     * @param id 目标员工 id
+     * @return 本次生成的临时密码明文，供管理员转告员工
+     */
+    String resetPassword(String id);
+
     // 登录
     Emp login(Emp emp);
 }

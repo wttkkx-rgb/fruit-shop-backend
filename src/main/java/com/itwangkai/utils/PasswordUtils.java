@@ -20,7 +20,39 @@ public final class PasswordUtils {
 
     private static final int SALT_BYTES = 16;
 
+    /**
+     * 临时密码字符集：去掉了容易看错的 I / l / O / o / 0 / 1。
+     *
+     * <p>管理员要把这串密码念给员工或者发微信，混进易混字符后
+     * 「0 还是 O」这种歧义会直接变成一次无效的登录尝试。
+     */
+    private static final char[] TEMPORARY_PASSWORD_ALPHABET =
+            "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789".toCharArray();
+
+    /** 临时密码长度，落在 {@code EmpServiceImpl} 的 6~64 位校验区间内。 */
+    private static final int TEMPORARY_PASSWORD_LENGTH = 12;
+
     private PasswordUtils() {
+    }
+
+    /**
+     * 生成一次性临时密码。
+     *
+     * <p>替代原先写死在前端的 {@code '123456'}：固定默认密码意味着
+     * 任何知道这个约定的人都能登录刚被重置的账号。
+     *
+     * <p>用 {@link SecureRandom} 而不是 {@code Math.random()}：
+     * 后者是可预测的伪随机序列，密码场景下等于没有随机。
+     */
+    public static String generateTemporaryPassword() {
+        StringBuilder builder = new StringBuilder(TEMPORARY_PASSWORD_LENGTH);
+
+        for (int i = 0; i < TEMPORARY_PASSWORD_LENGTH; i++) {
+            builder.append(TEMPORARY_PASSWORD_ALPHABET[
+                    SECURE_RANDOM.nextInt(TEMPORARY_PASSWORD_ALPHABET.length)]);
+        }
+
+        return builder.toString();
     }
 
     /** 生成 32 位十六进制盐值，与 schema 中 CHAR(32) 对应。 */

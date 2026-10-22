@@ -38,6 +38,14 @@ public final class MerchantContext {
      */
     public static final String CLAIM_ROLE = "role";
 
+    /**
+     * JWT 中承载「是否必须先改密码」的声明名。
+     *
+     * <p>放在 JWT 里而不是每次请求查库：这个标记只在登录那一刻决定要不要拦，
+     * 改完密码会让前端重新登录、重新签发，不存在长期过期的问题。
+     */
+    public static final String CLAIM_MUST_CHANGE_PASSWORD = "mustChangePassword";
+
     /** 单商家演示模式的兜底值，仅在未登录的公开接口下使用。 */
     private static final String DEFAULT_MERCHANT_ID = "MERCHANT0001";
 

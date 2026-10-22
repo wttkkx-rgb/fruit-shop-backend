@@ -55,4 +55,15 @@ public class Emp {
     private LocalDate hireDate;
     private LocalDateTime lastLoginAt;
     private String status;
+
+    /**
+     * 是否必须先改密码才能正常使用系统。
+     *
+     * <p>管理员重置密码后置 {@code true}，员工登录时该标记随 JWT 一起签发，
+     * 前端据此弹出不可关闭的改密框；本人改密成功后置回 {@code false}。
+     *
+     * <p>字段名与列名 {@code must_change_password} 由 MyBatis 的驼峰映射自动对应，
+     * XML 里无需写 {@code resultMap}。
+     */
+    private Boolean mustChangePassword;
 }

@@ -20,7 +20,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -76,6 +78,31 @@ public class EmpController {
         empService.delete(ids);
 
         return Result.success();
+    }
+
+    /**
+     * 重置员工密码。
+     *
+     * <p>临时密码由服务端随机生成，<b>明文只在这个响应里出现一次</b>，
+     * 库里存的仍是盐值 + 摘要。同时把目标账号标记为「必须改密」，
+     * 员工下次登录会被前端强制要求换掉。
+     *
+     * <p>路径用 {@code POST /merchant/{id}/reset-password} 而不是复用
+     * {@code PUT /merchant}：那个接口对所有员工开放（自助改资料），
+     * 挂在这里就等于任何员工都能重置别人的密码。
+     */
+    @RequireAdmin
+    @PostMapping("/{id}/reset-password")
+    public Result resetPassword(@PathVariable String id) {
+        log.info("重置员工密码: targetId={} operator={}", id, MerchantContext.userId());
+
+        String temporaryPassword = empService.resetPassword(id);
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("temporaryPassword", temporaryPassword);
+        data.put("mustChangePassword", true);
+
+        return Result.success(data);
     }
 
     @GetMapping("/{id}")

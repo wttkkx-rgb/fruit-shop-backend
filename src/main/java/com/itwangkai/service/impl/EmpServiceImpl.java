@@ -59,10 +59,16 @@ public class EmpServiceImpl implements EmpService {
             throw new IllegalArgumentException("登录账号已存在：" + emp.getUsername());
         }
 
+        // 原先密码为空时兜底成固定的 "123456"，等于给所有走 API 建号的人
+        // 一个公开的默认密码。改为强制要求显式设置初始密码。
+        if (!StringUtils.hasText(emp.getPassword())) {
+            throw new IllegalArgumentException("新增员工必须设置初始密码");
+        }
+
+        validatePasswordLength(emp.getPassword());
+
         // 明文密码只用于当次摘要计算，不落库
-        String rawPassword = StringUtils.hasText(emp.getPassword())
-                ? emp.getPassword()
-                : "123456";
+        String rawPassword = emp.getPassword();
         String salt = PasswordUtils.generateSalt();
 
         emp.setId(IdUtils.next("USR"));
@@ -236,12 +242,45 @@ public class EmpServiceImpl implements EmpService {
             emp.setPasswordSalt(salt);
             emp.setPasswordHash(PasswordUtils.hash(salt, emp.getPassword()));
             emp.setPassword(null);
+
+            // 密码是「本人在知道新密码的前提下」改的，强制改密到此解除。
+            // 管理员重置走的是 resetPassword()，那条路径置 true，与此互补。
+            emp.setMustChangePassword(false);
         } else {
             emp.setPasswordSalt(null);
             emp.setPasswordHash(null);
         }
 
         empMapper.update(emp);
+    }
+
+    @Override
+    @Transactional
+    public String resetPassword(String id) {
+        if (!StringUtils.hasText(id)) {
+            throw new IllegalArgumentException("员工 id 不能为空");
+        }
+
+        // 先确认目标行存在：UPDATE 影响 0 行时接口照样返回 success，
+        // 会出现「管理员看到临时密码、员工却登不上」的假成功。
+        if (empMapper.getById(id) == null) {
+            throw new IllegalArgumentException("员工不存在：" + id);
+        }
+
+        String temporaryPassword = PasswordUtils.generateTemporaryPassword();
+        String salt = PasswordUtils.generateSalt();
+
+        // 只填改密相关的三个字段：name / role / status 全为 null，
+        // XML 的 <if> 会把它们跳过，不会顺手把别人的资料刷掉。
+        Emp patch = new Emp();
+        patch.setId(id);
+        patch.setPasswordSalt(salt);
+        patch.setPasswordHash(PasswordUtils.hash(salt, temporaryPassword));
+        patch.setMustChangePassword(true);
+
+        empMapper.update(patch);
+
+        return temporaryPassword;
     }
 
     @Override
