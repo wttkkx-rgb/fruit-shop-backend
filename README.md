@@ -10,9 +10,10 @@ AI 水果店商家管理系统的服务端。Spring Boot 4 + MyBatis + MySQL，�
 | 框架 | Spring Boot 4.0.7 |
 | 持久层 | MyBatis（注解 + XML 混用），MySQL 8 / InnoDB |
 | 鉴权 | JWT，自定义请求头 `token` |
-| AI | LangChain4j + DeepSeek / 阿里百炼 |
+| 密码 | BCrypt（存量 SHA-256 账号登录时透明迁移） |
+| AI | LangChain4j + DeepSeek / 阿里百炼，聊天走 SSE 流式 |
 | 对象存储 | 阿里云 OSS（未配置时自动落本地磁盘） |
-| 测试 | JUnit 5 + Mockito，216 个用例 |
+| 测试 | JUnit 5 + Mockito，260+ 用例 |
 
 ## 跑起来
 
@@ -51,10 +52,20 @@ src/main/java/com/itwangkai/
 - 拦截器 fail-closed：拿不到角色就当普通员工，不放行。
 - `merchantId` / `role` 只从 JWT 解析进 ThreadLocal，不接受前端传入。
 
+**密码**
+- 新写入（注册 / 建号 / 改密 / 重置）一律 BCrypt，摘要存 `password_hash`（自带随机盐），`password_salt` 置空串。
+- 存量 SHA-256(盐+明文) 账号在**登录时透明迁移**：旧算法校验通过后当场用 BCrypt 重写，无需停机刷库。新旧摘要靠 `$2` 前缀区分。
+
 **AI 助手**
 - 写操作一律只生成 `pending` 提案，落库等人确认后再执行，模型不能直接改业务表。
 - 模型输出不做字符串解析，内部标识走 ThreadLocal 传递。
 - 模型调用不放在事务里，避免长时间占着行锁。
+- 聊天回复走 **SSE 流式**（`POST /merchant/ai-assistant/chat/stream`，事件 `delta` / `done` / `error`）。
+  流式模式下 LangChain4j 的工具与完成回调跑在 HTTP 客户端线程上，ThreadLocal 不会跟随——
+  工具执行器统一包了 `ContextAwareToolExecutor`，按会话 ID 从 `AiStreamContextRegistry`
+  取回租户上下文；提案 ID 也改为经原子引用跨线程回传，不再依赖 ThreadLocal。
+  回复里的 `[PROPOSAL_ID:…]` 内部标记由 `ProposalMarkerFilter` 在增量阶段剥除（支持标记跨块截断）。
+  同步接口 `sendMessage` 保留未动，作为语义参照与兜底。
 
 **分页**
 - 7 个列表接口统一走后端分页 + 筛选下推，单页上限 200 条。
