@@ -72,11 +72,14 @@ public interface EmpMapper {
     void update(Emp emp);
 
     /**
-     * 登录校验：用库内盐值 + 前端明文密码计算 SHA-256，与库内摘要比对。
+     * 按登录账号取员工（仅 active），供登录时在 Java 侧校验密码。
      *
-     * <p>明文密码不参与 SQL 比对，也不落库。
+     * <p>取代原先在 SQL 里用 SHA2 比对密码的 {@code getByUsernameAndPassword}：
+     * 密码升级为 BCrypt 后，校验（以及存量账号的登录时迁移）必须在 Java 侧完成，
+     * 单一 SQL 无法同时兼容两种算法。明文密码不再进 SQL。
      */
-    Emp getByUsernameAndPassword(Emp emp);
+    @Select("select * from `user` where username = #{username} and status = 'active'")
+    Emp getByUsername(String username);
 
     /** 登录成功后更新最后登录时间。 */
     @Update("update `user` set last_login_at = #{lastLoginAt} where id = #{id}")

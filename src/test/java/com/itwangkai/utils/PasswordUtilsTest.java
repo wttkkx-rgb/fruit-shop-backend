@@ -119,6 +119,43 @@ class PasswordUtilsTest {
         }
     }
 
+    @Test
+    void bcrypt摘要可校验且每次带不同随机盐() {
+        String raw = "Fruit@2026";
+
+        String first = PasswordUtils.bcrypt(raw);
+        String second = PasswordUtils.bcrypt(raw);
+
+        assertTrue(PasswordUtils.isBcrypt(first), "BCrypt 哈希应以 $2 开头");
+        assertEquals(60, first.length(), "标准 BCrypt 哈希为 60 字符");
+        assertTrue(PasswordUtils.matchesBcrypt(raw, first));
+        assertTrue(PasswordUtils.matchesBcrypt(raw, second));
+        assertNotEquals(first, second, "同一明文两次摘要应因随机盐不同而不同");
+        assertFalse(PasswordUtils.matchesBcrypt("wrong-password", first));
+    }
+
+    @Test
+    void bcrypt判别与非bcrypt摘要互斥() {
+        assertFalse(PasswordUtils.isBcrypt(null));
+        assertFalse(PasswordUtils.isBcrypt(""));
+        // 64 位十六进制是旧 SHA-256 方案的摘要形态
+        assertFalse(PasswordUtils.isBcrypt("a".repeat(64)));
+        assertTrue(PasswordUtils.isBcrypt(PasswordUtils.bcrypt("whatever")));
+    }
+
+    @Test
+    void 旧算法校验路径对错误密码与脏数据返回false() {
+        String salt = PasswordUtils.generateSalt();
+        String stored = PasswordUtils.hash(salt, "correct-password");
+
+        assertTrue(PasswordUtils.matchesLegacy("correct-password", salt, stored));
+        assertFalse(PasswordUtils.matchesLegacy("wrong-password", salt, stored));
+        assertFalse(PasswordUtils.matchesLegacy("correct-password", salt, null));
+        assertFalse(PasswordUtils.matchesLegacy("correct-password", null, stored));
+        // 库内脏数据不是合法十六进制时按不匹配处理，不能炸登录
+        assertFalse(PasswordUtils.matchesLegacy("correct-password", salt, "not-hex!!"));
+    }
+
     private static String md5Hex(String input) throws Exception {
         java.security.MessageDigest digest = java.security.MessageDigest.getInstance("MD5");
 

@@ -72,8 +72,7 @@
         where id = #{id}
     </update>
 
-    <select id="getByUsernameAndPassword" resultType="com.itwangkai.pojo.Emp">
-        select * from `user` where username = #{username} and status = 'active' and password_hash = SHA2(CONCAT(password_salt, #{password}), 256)
-    </select>
+    <!-- 密码校验已从 SQL 挪到 Java 侧（BCrypt 无法用单一 SQL 函数完成），
+         登录走 EmpMapper#getByUsername（注解 SQL）取行后自行比对 -->
 
 </mapper>

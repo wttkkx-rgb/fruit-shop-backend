@@ -150,9 +150,10 @@ class EmpServiceImplRegisterTest {
 
         Emp inserted = captureInserted();
 
-        assertEquals(32, inserted.getPasswordSalt().length(), "盐值应为 32 位十六进制");
-        assertEquals(PasswordUtils.hash(inserted.getPasswordSalt(), rawPassword),
-                inserted.getPasswordHash());
+        assertEquals("", inserted.getPasswordSalt(), "BCrypt 自带盐，盐列写空串占位");
+        assertTrue(PasswordUtils.isBcrypt(inserted.getPasswordHash()),
+                "新写入的摘要必须是 BCrypt 格式");
+        assertTrue(PasswordUtils.matchesBcrypt(rawPassword, inserted.getPasswordHash()));
         assertNotEquals(rawPassword, inserted.getPasswordHash(), "库里不能是明文");
 
         // 明文密码不留在实体里，也不回显给调用方

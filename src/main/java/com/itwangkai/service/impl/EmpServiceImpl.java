@@ -68,14 +68,9 @@ public class EmpServiceImpl implements EmpService {
         validatePasswordLength(emp.getPassword());
 
         // 明文密码只用于当次摘要计算，不落库
-        String rawPassword = emp.getPassword();
-        String salt = PasswordUtils.generateSalt();
-
         emp.setId(IdUtils.next("USR"));
         emp.setMerchantId(MerchantContext.merchantId());
-        emp.setPasswordSalt(salt);
-        emp.setPasswordHash(PasswordUtils.hash(salt, rawPassword));
-        emp.setPassword(null);
+        setPassword(emp, emp.getPassword());
 
         emp.setHireDate(LocalDate.now());
         emp.setLastLoginAt(LocalDateTime.now());
@@ -108,8 +103,6 @@ public class EmpServiceImpl implements EmpService {
             throw new IllegalArgumentException("该登录账号已被注册，请换一个");
         }
 
-        String salt = PasswordUtils.generateSalt();
-
         // 从零构造，不接收任何来自请求的 id / merchantId / role / status / hireDate：
         //   role  —— 固定 employee，注册通道永远不能产出管理员，否则就是自助提权
         //   status—— 固定 active（库内默认值也是 active，这里显式写出来避免依赖默认值）
@@ -125,8 +118,7 @@ public class EmpServiceImpl implements EmpService {
         emp.setGender("unknown");
 
         // 明文密码只参与当次摘要计算，不落库
-        emp.setPasswordSalt(salt);
-        emp.setPasswordHash(PasswordUtils.hash(salt, rawPassword));
+        setPassword(emp, rawPassword);
 
         emp.setRole(RoleUtils.EMPLOYEE);
         emp.setStatus("active");
@@ -232,16 +224,13 @@ public class EmpServiceImpl implements EmpService {
             throw new IllegalArgumentException("员工不存在：" + emp.getId());
         }
 
-        // 若前端提交了新密码，则重新生成盐值与摘要；否则不动密码字段
+        // 若前端提交了新密码，则重新生成 BCrypt 摘要；否则不动密码字段
         if (StringUtils.hasText(emp.getPassword())) {
             // 改密通道与新增 / 注册共用同一套长度规则。
             // 之前这里漏了校验，导致 1 位密码也能写入并立即用于登录。
             validatePasswordLength(emp.getPassword());
 
-            String salt = PasswordUtils.generateSalt();
-            emp.setPasswordSalt(salt);
-            emp.setPasswordHash(PasswordUtils.hash(salt, emp.getPassword()));
-            emp.setPassword(null);
+            setPassword(emp, emp.getPassword());
 
             // 密码是「本人在知道新密码的前提下」改的，强制改密到此解除。
             // 管理员重置走的是 resetPassword()，那条路径置 true，与此互补。
@@ -268,14 +257,12 @@ public class EmpServiceImpl implements EmpService {
         }
 
         String temporaryPassword = PasswordUtils.generateTemporaryPassword();
-        String salt = PasswordUtils.generateSalt();
 
         // 只填改密相关的三个字段：name / role / status 全为 null，
         // XML 的 <if> 会把它们跳过，不会顺手把别人的资料刷掉。
         Emp patch = new Emp();
         patch.setId(id);
-        patch.setPasswordSalt(salt);
-        patch.setPasswordHash(PasswordUtils.hash(salt, temporaryPassword));
+        setPassword(patch, temporaryPassword);
         patch.setMustChangePassword(true);
 
         empMapper.update(patch);
@@ -283,7 +270,30 @@ public class EmpServiceImpl implements EmpService {
         return temporaryPassword;
     }
 
+    /**
+     * 写入 BCrypt 密码摘要：{@code password_hash} 存 BCrypt 哈希（自带随机盐），
+     * {@code password_salt} 存空串——列本身 NOT NULL，空串标记「非旧算法账号」，
+     * 与 {@code $2} 前缀判别互为印证。
+     *
+     * <p>明文密码只参与当次摘要计算，方法返回时实体上不再保留明文。
+     */
+    private void setPassword(Emp emp, String rawPassword) {
+        emp.setPasswordHash(PasswordUtils.bcrypt(rawPassword));
+        emp.setPasswordSalt("");
+        emp.setPassword(null);
+    }
+
+    /**
+     * <p>登录校验。密码比对已从 SQL 挪到 Java 侧（BCrypt 无法用单一 SQL 函数完成），
+     * 顺带获得两个改进：明文密码不再进 SQL 文本（避免进入慢查询日志/网络抓包），
+     * 且用户名不存在与密码错误都走同一条「取不到用户」路径，不额外暴露账号是否存在。
+     *
+     * <p><b>存量账号透明迁移</b>：库内旧摘要是 SHA-256(盐+明文)。用旧算法校验通过的
+     * 账号，当场用 BCrypt 重写摘要并清空盐值——用户无感知，登录一次迁移一个，
+     * 不需要停机刷库。新写入路径（注册/建号/改密/重置）一律直接 BCrypt。
+     */
     @Override
+    @Transactional
     public Emp login(Emp emp) {
         if (emp == null
                 || !StringUtils.hasText(emp.getUsername())
@@ -291,18 +301,41 @@ public class EmpServiceImpl implements EmpService {
             throw new IllegalArgumentException("请输入账号和密码");
         }
 
-        // 明文密码仅在 SQL 内参与摘要计算，不落库
-        Emp authenticated = empMapper.getByUsernameAndPassword(emp);
+        Emp stored = empMapper.getByUsername(emp.getUsername());
 
-        if (authenticated != null) {
-            empMapper.updateLastLoginAt(authenticated.getId(), LocalDateTime.now());
-
-            // 清空敏感字段，避免被序列化返回给前端
-            authenticated.setPassword(null);
-            authenticated.setPasswordSalt(null);
-            authenticated.setPasswordHash(null);
+        if (stored == null) {
+            return null;
         }
 
-        return authenticated;
+        String rawPassword = emp.getPassword();
+        String storedHash = stored.getPasswordHash();
+        boolean legacy = !PasswordUtils.isBcrypt(storedHash);
+
+        boolean matched = legacy
+                ? PasswordUtils.matchesLegacy(rawPassword, stored.getPasswordSalt(), storedHash)
+                : PasswordUtils.matchesBcrypt(rawPassword, storedHash);
+
+        if (!matched) {
+            return null;
+        }
+
+        // 旧算法校验通过：原地升级为 BCrypt。两个账号并发登录同一账号时
+        // 会各写一个哈希，但都是同一明文的合法摘要，后写覆盖先写，无一致性风险。
+        if (legacy) {
+            Emp upgrade = new Emp();
+            upgrade.setId(stored.getId());
+            setPassword(upgrade, rawPassword);
+
+            empMapper.update(upgrade);
+        }
+
+        empMapper.updateLastLoginAt(stored.getId(), LocalDateTime.now());
+
+        // 清空敏感字段，避免被序列化返回给前端
+        stored.setPassword(null);
+        stored.setPasswordSalt(null);
+        stored.setPasswordHash(null);
+
+        return stored;
     }
 }

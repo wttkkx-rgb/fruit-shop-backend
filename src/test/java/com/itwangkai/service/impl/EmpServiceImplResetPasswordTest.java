@@ -71,10 +71,10 @@ class EmpServiceImplResetPasswordTest {
         Emp patch = captor.getValue();
 
         // 顺手校验「返回的明文能对上写库的摘要」，否则管理员拿到的密码是废的
-        assertNotNull(patch.getPasswordSalt(), "必须写入盐值");
-        assertNotNull(patch.getPasswordHash(), "必须写入摘要");
-        assertEquals(PasswordUtils.hash(patch.getPasswordSalt(), returnedPassword),
-                patch.getPasswordHash(),
+        assertNotNull(patch.getPasswordSalt(), "必须写入盐值占位");
+        assertTrue(PasswordUtils.isBcrypt(patch.getPasswordHash()),
+                "新写入的摘要必须是 BCrypt 格式");
+        assertTrue(PasswordUtils.matchesBcrypt(returnedPassword, patch.getPasswordHash()),
                 "返回值必须就是写进库里的那串密码，不能是另行生成的另一串");
 
         return patch;
@@ -90,8 +90,10 @@ class EmpServiceImplResetPasswordTest {
 
         assertEquals(EXISTING_ID, patch.getId());
         assertEquals(Boolean.TRUE, patch.getMustChangePassword(), "重置后必须标记为待改密");
-        assertEquals(32, patch.getPasswordSalt().length(), "盐值长度与 user.password_salt CHAR(32) 对齐");
-        assertEquals(64, patch.getPasswordHash().length(), "摘要长度与 user.password_hash CHAR(64) 对齐");
+        assertEquals("", patch.getPasswordSalt(),
+                "BCrypt 自带盐，盐列写空串占位（列 NOT NULL）");
+        assertEquals(60, patch.getPasswordHash().length(),
+                "BCrypt 摘要 60 字符，须落在 user.password_hash CHAR(64) 内");
         assertNull(patch.getPassword(), "明文密码不能留在实体里传给 mapper");
     }
 

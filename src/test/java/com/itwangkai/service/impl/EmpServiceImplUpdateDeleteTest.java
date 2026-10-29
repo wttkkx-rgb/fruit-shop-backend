@@ -131,8 +131,9 @@ class EmpServiceImplUpdateDeleteTest {
         String rawPassword = "Fruit@2026";
         Emp sent = captureUpdate(updatePayload(rawPassword));
 
-        assertEquals(32, sent.getPasswordSalt().length(), "盐值应为 32 位十六进制");
-        assertEquals(PasswordUtils.hash(sent.getPasswordSalt(), rawPassword), sent.getPasswordHash());
+        assertEquals("", sent.getPasswordSalt(), "BCrypt 自带盐，盐列写空串占位");
+        assertTrue(PasswordUtils.isBcrypt(sent.getPasswordHash()), "新写入的摘要必须是 BCrypt 格式");
+        assertTrue(PasswordUtils.matchesBcrypt(rawPassword, sent.getPasswordHash()));
         assertNotEquals(rawPassword, sent.getPasswordHash(), "库里不能是明文");
         assertNull(sent.getPassword(), "明文密码不应随实体进入 mapper");
     }
