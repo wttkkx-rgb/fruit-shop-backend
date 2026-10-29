@@ -1,6 +1,6 @@
 package com.itwangkai.interceptor;
 
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.itwangkai.anno.RequireAdmin;
 import com.itwangkai.common.MerchantContext;
 import com.itwangkai.pojo.Result;
