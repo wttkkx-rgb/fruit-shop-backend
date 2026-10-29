@@ -29,6 +29,7 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 /**
@@ -101,6 +102,15 @@ public class AiAssistantService {
 
     @Autowired
     private ProductMapper productMapper;
+
+    /**
+     * 流式编排线程池（虚拟线程），见 {@code AiConfig#aiStreamExecutor}。
+     * 声明为 {@link Executor} 而非具体类型：依赖越小越好替换，单测里可以直接
+     * 塞一个「提交即同步执行」的实现。
+     */
+    @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("aiStreamExecutor")
+    private java.util.concurrent.Executor aiStreamExecutor;
 
     public Map<String, Object> overview() {
         List<Order> orders = orderMapper.list(MerchantContext.merchantId());
@@ -290,6 +300,203 @@ public class AiAssistantService {
 
         return enrichProposals(aiMessageMapper.listBySessionId(
                 MerchantContext.merchantId(), sessionId));
+    }
+
+    /**
+     * <p>流式版发送消息：与 {@link #sendMessage} 同样的三段式结构，只是中间段
+     * 从「整块等回复」变成「SSE 边生成边推」。三段复用同一对方法
+     * {@link #beginUserTurn} / {@link #finishAssistantTurn}，落库行为与
+     * 锁顺序（user → ai_session）完全一致。
+     *
+     * <p><b>线程与上下文</b>：
+     * <ul>
+     *   <li>第一段跑在请求线程上（毫秒级短事务），此时 ThreadLocal 还在；
+     *       参数校验失败也从这里抛出，由 {@code GlobalExceptionHandler} 走普通
+     *       JSON 错误返回——前端据此提示，不会开一条空流。</li>
+     *   <li>编排任务提交到虚拟线程池。回调（增量/完成/失败）在 LangChain4j 的
+     *       HTTP 客户端线程上触发，各回调自行从
+     *       {@link AiStreamContextRegistry} 重建 ThreadLocal，用完即清。</li>
+     *   <li>写工具产生的提案 ID 无法用 ThreadLocal 跨线程回传，由
+     *       {@code ContextAwareToolExecutor} 捕获进登记上下文的原子引用，
+     *       完成回调从那里读取。</li>
+     * </ul>
+     *
+     * <p><b>降级语义与同步版一致</b>：未配 Key 直接本地分析；模型报错或空回复
+     * 走本地分析 + FALLBACK_NOTICE——都以 complete 收尾并把结果落库，
+     * 前端不需要为「模型挂了」做特殊分支。
+     *
+     * @param content 用户输入
+     * @param sink    事件出口，见 {@link AiStreamSink}
+     */
+    public void sendMessageStreaming(String content, AiStreamSink sink) {
+        String normalizedContent = content == null ? "" : content.trim();
+
+        if (normalizedContent.isEmpty()) {
+            throw new RuntimeException("消息内容不能为空");
+        }
+
+        // 第一段：请求线程上的短事务，写用户消息、定会话。
+        String sessionId = self().beginUserTurn(normalizedContent);
+
+        AiStreamContextRegistry.StreamContext context = new AiStreamContextRegistry.StreamContext(
+                MerchantContext.merchantId(),
+                MerchantContext.operatorName(),
+                MerchantContext.userId(),
+                sessionId,
+                new AtomicReference<>());
+
+        AiStreamContextRegistry.register(context);
+
+        aiStreamExecutor.execute(() -> runStream(context, sessionId, normalizedContent, sink));
+    }
+
+    /** 流式编排：跑在虚拟线程上，只负责发起订阅；真正的收尾都在回调里。 */
+    private void runStream(AiStreamContextRegistry.StreamContext context,
+                           String sessionId, String content, AiStreamSink sink) {
+        try {
+            if (!StringUtils.hasText(llmApiKey)) {
+                log.info("未配置 LLM API Key，流式路径直接本地分析。sessionId={}", sessionId);
+                completeWithLocalAnalysis(context, sessionId, content, sink);
+                return;
+            }
+
+            ProposalMarkerFilter filter = new ProposalMarkerFilter();
+
+            aiLlmAssistant.chatStream(sessionId, content)
+                    .onPartialResponse(delta -> sinkOnDelta(sink, filter, delta))
+                    .onCompleteResponse(response -> completeStream(
+                            context, sessionId, content,
+                            response.aiMessage() == null ? null : response.aiMessage().text(),
+                            filter, sink))
+                    .onError(error -> {
+                        log.warn("流式模型调用失败，降级本地分析。sessionId={} cause={}",
+                                sessionId, error.toString());
+                        completeWithLocalAnalysis(context, sessionId, content, sink);
+                    })
+                    .start();
+        } catch (Exception e) {
+            // chatStream 装配/发起阶段就抛异常：连增量都没有，直接走兜底
+            log.warn("流式调用发起失败，降级本地分析。sessionId={} cause={}",
+                    sessionId, e.toString());
+            completeWithLocalAnalysis(context, sessionId, content, sink);
+        } finally {
+            // 编排线程到此结束；回调线程各自从登记表重建上下文
+            MerchantContext.clear();
+        }
+    }
+
+    private void sinkOnDelta(AiStreamSink sink, ProposalMarkerFilter filter, String delta) {
+        try {
+            String visible = filter.feed(delta);
+
+            if (!visible.isEmpty()) {
+                sink.onDelta(visible);
+            }
+        } catch (Exception e) {
+            // 前端断开等发送失败不应打断模型流程——回复照常生成、照常落库
+            log.debug("推送增量失败（客户端可能已断开）。cause={}", e.toString());
+        }
+    }
+
+    /**
+     * 模型正常完成：冲洗过滤器残余 → 定稿文本 → 落库 → 下发完整消息列表。
+     * 跑在模型回调线程上，必须先重建 ThreadLocal 再做任何数据库操作。
+     */
+    private void completeStream(AiStreamContextRegistry.StreamContext context,
+                                String sessionId, String content, String rawText,
+                                ProposalMarkerFilter filter, AiStreamSink sink) {
+        try {
+            restoreContext(context);
+
+            try {
+                String visibleTail = filter.flush();
+
+                if (!visibleTail.isEmpty()) {
+                    sink.onDelta(visibleTail);
+                }
+            } catch (Exception e) {
+                log.debug("推送收尾增量失败（客户端可能已断开）。cause={}", e.toString());
+            }
+
+            AiReplyOutcome outcome;
+
+            if (!StringUtils.hasText(rawText)) {
+                log.warn("大模型流式返回内容为空，降级本地分析。sessionId={}", sessionId);
+                outcome = new AiReplyOutcome(localReply(content) + FALLBACK_NOTICE, null);
+            } else {
+                // 优先取上下文里的提案 ID（工具线程捕获，确定性可靠）；
+                // 文本兜底解析与同步路径同源
+                String proposalId = context.proposalId().get();
+
+                if (proposalId == null) {
+                    proposalId = extractProposalId(rawText);
+                }
+
+                outcome = new AiReplyOutcome(stripProposalMarker(rawText), proposalId);
+            }
+
+            finishAndEmit(context, sessionId, outcome, sink);
+        } catch (Exception e) {
+            // 落库失败等极端情况：登记表必须清掉，否则会话上下文泄漏
+            log.error("流式回复收尾失败。sessionId={}", sessionId, e);
+            unregisterQuietly(context);
+            MerchantContext.clear();
+
+            try {
+                sink.onError("回复生成失败，请稍后重试");
+            } catch (Exception ignored) {
+                // 出口也断了，无能为力
+            }
+        }
+    }
+
+    /** 模型失败或未配 Key：与同步路径同语义，本地分析兜底并照常落库。 */
+    private void completeWithLocalAnalysis(AiStreamContextRegistry.StreamContext context,
+                                           String sessionId, String content, AiStreamSink sink) {
+        try {
+            restoreContext(context);
+
+            AiReplyOutcome outcome =
+                    new AiReplyOutcome(localReply(content) + FALLBACK_NOTICE, null);
+
+            finishAndEmit(context, sessionId, outcome, sink);
+        } catch (Exception e) {
+            log.error("流式本地兜底失败。sessionId={}", sessionId, e);
+            unregisterQuietly(context);
+            MerchantContext.clear();
+
+            try {
+                sink.onError("回复生成失败，请稍后重试");
+            } catch (Exception ignored) {
+                // 出口也断了，无能为力
+            }
+        }
+    }
+
+    /**
+     * 第二段短事务 + 下发完整消息列表。落库失败时向上抛，
+     * 由调用方统一走「注销登记 + 清上下文 + onError」的兜底。
+     */
+    private void finishAndEmit(AiStreamContextRegistry.StreamContext context,
+                               String sessionId, AiReplyOutcome outcome, AiStreamSink sink) {
+        self().finishAssistantTurn(sessionId, outcome);
+
+        List<AiMessage> messages = enrichProposals(aiMessageMapper.listBySessionId(
+                context.merchantId(), sessionId));
+
+        AiStreamContextRegistry.unregister(sessionId);
+        MerchantContext.clear();
+
+        sink.onComplete(messages);
+    }
+
+    private void restoreContext(AiStreamContextRegistry.StreamContext context) {
+        MerchantContext.set(context.merchantId(), context.operatorName(), context.userId());
+        MerchantContext.setAiSessionId(context.sessionId());
+    }
+
+    private void unregisterQuietly(AiStreamContextRegistry.StreamContext context) {
+        AiStreamContextRegistry.unregister(context.sessionId());
     }
 
     /**
@@ -732,5 +939,111 @@ public class AiAssistantService {
             }
         }
         return reply.toString().trim();
+    }
+
+    /**
+     * 增量文本的提案标记过滤器（流式专用）。
+     *
+     * <p>同步路径在<b>落库前</b>对完整文本做一次 {@link #stripProposalMarker}；
+     * 流式路径的问题是标记可能随增量已经推给了前端——商家会先看到一闪而过的
+     * {@code [PROPOSAL_ID:ACTION…]}。本过滤器按「尾部扣留」解决跨块截断：
+     * 每次只放行「不可能再成为标记开头」的字符，把可能是标记前缀的尾部
+     * （最长 {@code [PROPOSAL_ID:} 的长度减一）扣到下一块；流结束时
+     * {@link #flush()} 冲洗残余并截掉不完整的标记尾巴。
+     */
+    static final class ProposalMarkerFilter {
+
+        private static final String MARKER = AiLlmTools.PROPOSAL_ID_PREFIX;
+
+        private final StringBuilder pending = new StringBuilder();
+
+        /**
+         * 喂入一块增量，返回本次可以安全下发的部分（可能为空串）。
+         *
+         * <p>只靠「标记前缀扣留」即可保证正确性：尾部只要还是
+         * {@code [PROPOSAL_ID:} 的前缀（最长 12 字符），就一直扣到下一块；
+         * 一旦凑成完整标记就地剥掉。不需要额外按长度截断——那样反而会把
+         * 不含标记的正常内容也卡住不放。
+         */
+        String feed(String delta) {
+            if (delta == null || delta.isEmpty()) {
+                return "";
+            }
+
+            pending.append(delta);
+
+            String combined = pending.toString();
+            StringBuilder out = new StringBuilder();
+            int i = 0;
+
+            while (i < combined.length()) {
+                String rest = combined.substring(i);
+
+                if (rest.startsWith(MARKER)) {
+                    int close = combined.indexOf(']', i + MARKER.length());
+
+                    if (close < 0) {
+                        break;  // 闭合符还没到，从标记开头整段扣住
+                    }
+
+                    i = close + 1;  // 剥掉整个标记，不进输出
+                    continue;
+                }
+
+                if (isMarkerPrefix(rest)) {
+                    break;  // 尾部可能是标记开头，扣住等下一块
+                }
+
+                out.append(combined.charAt(i));
+                i++;
+            }
+
+            pending.setLength(0);
+            pending.append(combined.substring(i));
+
+            return out.toString();
+        }
+
+        /** 流结束：把扣留的残余全部放行，并截掉可能残留的不完整标记。 */
+        String flush() {
+            String rest = pending.toString();
+            pending.setLength(0);
+
+            if (rest.isEmpty()) {
+                return "";
+            }
+
+            StringBuilder out = new StringBuilder();
+            int i = 0;
+
+            while (i < rest.length()) {
+                String tail = rest.substring(i);
+
+                if (tail.startsWith(MARKER)) {
+                    int close = rest.indexOf(']', i + MARKER.length());
+
+                    if (close < 0) {
+                        break;  // 不完整标记，直接丢弃
+                    }
+
+                    i = close + 1;
+                    continue;
+                }
+
+                if (isMarkerPrefix(tail)) {
+                    break;  // 残缺前缀，丢弃
+                }
+
+                out.append(rest.charAt(i));
+                i++;
+            }
+
+            return out.toString();
+        }
+
+        /** rest 是否为 MARKER 的真前缀（比 MARKER 短且是它的开头）。 */
+        private static boolean isMarkerPrefix(String rest) {
+            return rest.length() < MARKER.length() && MARKER.startsWith(rest);
+        }
     }
 }

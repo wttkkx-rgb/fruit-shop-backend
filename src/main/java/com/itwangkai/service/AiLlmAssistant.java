@@ -2,6 +2,7 @@ package com.itwangkai.service;
 
 import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.SystemMessage;
+import dev.langchain4j.service.TokenStream;
 import dev.langchain4j.service.UserMessage;
 
 /**
@@ -38,4 +39,26 @@ public interface AiLlmAssistant {
      */
     @SystemMessage(AiPromptConstants.SYSTEM_PROMPT)
     String chat(@MemoryId String sessionId, @UserMessage String message);
+
+    /**
+     * 流式对话入口，与 {@link #chat} 共用同一套 system 提示词、工具集与记忆分片。
+     *
+     * <p>返回的 {@link TokenStream} 在 {@code start()} 后异步推送增量：
+     * {@code onPartialResponse} 收正文片段（含工具调用循环中间产生的各轮回复），
+     * {@code onCompleteResponse} 收最终完整回复，{@code onError} 收失败。
+     * 上层用 {@code AiStreamSink} 适配成 SSE 推给前端。
+     *
+     * <p><b>线程模型与同步版不同</b>：回调跑在 HTTP 客户端的线程上，而不是
+     * 调用 {@code start()} 的线程——工具执行时 {@link com.itwangkai.common.MerchantContext}
+     * 的 ThreadLocal 不会自动跟过去。为此 {@code AiConfig} 装配的每个工具执行器
+     * 都包了一层 {@code ContextAwareToolExecutor}，按会话 ID 从
+     * {@code AiStreamContextRegistry} 取回租户上下文再执行；上层编排同理，
+     * 在完成/失败回调里显式重建上下文。
+     *
+     * @param sessionId 会话 ID，与 {@link #chat} 相同的语义与约束
+     * @param message   用户输入的自然语言内容
+     * @return 可订阅的令牌流；调用方必须调用 {@code start()} 才会发起请求
+     */
+    @SystemMessage(AiPromptConstants.SYSTEM_PROMPT)
+    TokenStream chatStream(@MemoryId String sessionId, @UserMessage String message);
 }

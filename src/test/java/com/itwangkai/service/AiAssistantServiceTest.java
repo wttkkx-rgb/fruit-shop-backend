@@ -56,11 +56,13 @@ class AiAssistantServiceTest {
 
     @Test
     void overview今日销售额只统计当天订单() {
-        LocalDateTime now = LocalDateTime.now();
+        // 固定取「今天中午」：用 now().minusHours(1) 在午夜前后跑会跨到昨天，
+        // 测试结果取决于几点执行（凌晨跑必挂），属于日期边界脆弱写法
+        LocalDateTime todayNoon = LocalDate.now().atTime(12, 0);
 
         when(orderMapper.list(anyString())).thenReturn(List.of(
-                order("O1", now.minusHours(1), "100.00"),
-                order("O2", now.minusDays(4), "999.00")));
+                order("O1", todayNoon, "100.00"),
+                order("O2", todayNoon.minusDays(4), "999.00")));
         when(productMapper.list(anyString())).thenReturn(List.of());
 
         Map<String, Object> result = aiAssistantService.overview();

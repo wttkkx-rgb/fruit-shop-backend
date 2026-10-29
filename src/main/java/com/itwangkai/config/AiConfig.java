@@ -5,22 +5,32 @@ import com.itwangkai.mapper.AiMessageMapper;
 import com.itwangkai.pojo.AiMessage;
 import com.itwangkai.service.AiLlmAssistant;
 import com.itwangkai.service.AiLlmTools;
+import com.itwangkai.service.ContextAwareToolExecutor;
+import dev.langchain4j.agent.tool.Tool;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.agent.tool.ToolSpecifications;
 import dev.langchain4j.memory.chat.ChatMemoryProvider;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.service.AiServices;
+import dev.langchain4j.service.tool.DefaultToolExecutor;
+import dev.langchain4j.service.tool.ToolExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * <p>AI 助手的显式装配配置。
@@ -114,6 +124,30 @@ public class AiConfig {
     }
 
     /**
+     * OpenAI 兼容协议<b>流式</b>对话模型，与 {@link #businessChatModel()} 同源同参，
+     * 供 {@code AiLlmAssistant#chatStream}（SSE 推流）使用。
+     *
+     * <p>参数与同步版保持一字不差（base-url / key / model / 温度 / 超时），
+     * 切换模型仍然只改配置。流式模型没有 maxRetries 概念，失败由上层
+     * {@code AiAssistantService} 捕获后降级到本地规则分析，与同步路径一致。
+     */
+    @Bean
+    public OpenAiStreamingChatModel businessStreamingChatModel() {
+        log.info("装配 AI 流式对话模型：model={} baseUrl={} apiKey已配置={} timeout={}",
+                modelName, baseUrl, apiKey != null && !apiKey.isBlank(), timeout);
+        return OpenAiStreamingChatModel.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey == null ? "" : apiKey)
+                .modelName(modelName)
+                .maxTokens(maxTokens)
+                .temperature(temperature)
+                .timeout(timeout)
+                .logRequests(false)
+                .logResponses(false)
+                .build();
+    }
+
+    /**
      * 对话记忆提供者：进程内热缓存 + {@code ai_message} 表冷兜底。
      *
      * <p><b>为什么必须用缓存而不是直接读写数据库</b>（这是迁移中最容易踩的坑）：
@@ -152,18 +186,52 @@ public class AiConfig {
     }
 
     /**
-     * AI 助手 Bean：把模型、工具集、记忆组装成可注入的声明式接口实现。
+     * AI 助手 Bean：把模型（同步 + 流式）、工具集、记忆组装成可注入的声明式接口实现。
+     *
+     * <p><b>工具为什么不用 {@code .tools(tools)} 自动装配</b>：自动装配生成的工具
+     * 执行器依赖 ThreadLocal 传租户上下文，同步路径没问题；但流式路径的工具跑在
+     * HTTP 客户端线程上，ThreadLocal 不跟随。这里反射扫描 {@code @Tool} 方法，
+     * 为每个工具套一层 {@link ContextAwareToolExecutor}——按会话 ID 从
+     * {@code AiStreamContextRegistry} 取回上下文再执行。同步路径没有登记，
+     * 包装器直接透传，行为不变。
      */
     @Bean
     public AiLlmAssistant aiLlmAssistant(OpenAiChatModel businessChatModel,
+                                        OpenAiStreamingChatModel businessStreamingChatModel,
                                         AiLlmTools tools,
                                         ChatMemoryProvider memoryProvider) {
+        Map<ToolSpecification, ToolExecutor> toolExecutors = new LinkedHashMap<>();
+
+        for (Method method : AiLlmTools.class.getDeclaredMethods()) {
+            if (!method.isAnnotationPresent(Tool.class)) {
+                continue;
+            }
+
+            toolExecutors.put(
+                    ToolSpecifications.toolSpecificationFrom(method),
+                    new ContextAwareToolExecutor(new DefaultToolExecutor(tools, method)));
+        }
+
         return AiServices.builder(AiLlmAssistant.class)
                 .chatModel(businessChatModel)
-                .tools(tools)
+                .streamingChatModel(businessStreamingChatModel)
+                .tools(toolExecutors)
                 .chatMemoryProvider(memoryProvider)
                 // 关闭自动重试，由上层统一做降级处理，避免重复计费
                 .build();
+    }
+
+    /**
+     * 流式对话的执行线程池：虚拟线程 per-task。
+     *
+     * <p>一次流式对话只在此提交一个编排任务（调用 {@code start()} 后即返回），
+     * 纯 I/O 等待、并发量等于「同时在打字的商家数」，虚拟线程最合适——
+     * 不占平台线程，也不会像固定池那样在高峰期排队。与会话/锁相关的
+     * 真正并发控制仍由数据库行锁承担，这里只做线程供给。
+     */
+    @Bean(name = "aiStreamExecutor", destroyMethod = "close")
+    public ExecutorService aiStreamExecutor() {
+        return Executors.newVirtualThreadPerTaskExecutor();
     }
 
     /**

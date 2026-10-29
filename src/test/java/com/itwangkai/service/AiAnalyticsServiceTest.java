@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -69,7 +70,9 @@ class AiAnalyticsServiceTest {
                 product("P1", "红富士苹果", "苹果", "10.00", "12.00", 8),
                 product("P2", "云南蓝莓", "蓝莓", "15.00", "18.00", 3),
                 product("P3", "海南芒果", "芒果", "20.00", "20.00", 50));
-        LocalDateTime now = LocalDateTime.now();
+        // 基准取「今天中午」而不是 now()：用 now().minusHours(...) 在午夜前后跑
+        // 会把订单算到昨天，今日类统计断言随执行时间漂移（凌晨跑必挂）
+        LocalDateTime now = LocalDate.now().atTime(12, 0);
         ctx.orders = List.of(
                 order("O1", "C1", "completed", now.minusHours(2), "60.00"),
                 order("O2", "C2", "pendingShipment", now.minusHours(1), "30.00"),
