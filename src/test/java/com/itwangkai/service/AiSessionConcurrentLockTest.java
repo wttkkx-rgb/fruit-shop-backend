@@ -83,9 +83,9 @@ class AiSessionConcurrentLockTest {
 
     @BeforeEach
     void setUp() {
-        MerchantContext.set("MERCHANT0001", "tester", "USR0021");
+        MerchantContext.set("MERCHANT0001", "tester", "USR0001");
 
-        AiSession before = aiSessionMapper.getActive("MERCHANT0001", "USR0021");
+        AiSession before = aiSessionMapper.getActive("MERCHANT0001", "USR0001");
         originalActiveSessionId = before == null ? null : before.getId();
 
         AiSession session = new AiSession();
@@ -102,11 +102,11 @@ class AiSessionConcurrentLockTest {
     void tearDown() {
         // 必须清干净：测试自己造的数据不能留在开发库里。
         try {
-            MerchantContext.set("MERCHANT0001", "tester", "USR0021");
+            MerchantContext.set("MERCHANT0001", "tester", "USR0001");
 
             // 并发建会话的用例会把 user.active_ai_session_id 指向测试会话，
             // 不还原就会劫持 root 的激活会话（早先正因这类污染踩过坑）。
-            aiSessionMapper.setActive("MERCHANT0001", "USR0021", originalActiveSessionId);
+            aiSessionMapper.setActive("MERCHANT0001", "USR0001", originalActiveSessionId);
 
             aiMessageMapper.deleteBySessionId("MERCHANT0001", sessionId);
             aiSessionMapper.deleteById("MERCHANT0001", sessionId);
@@ -153,11 +153,11 @@ class AiSessionConcurrentLockTest {
 
             pool.submit(() -> {
                 try {
-                    MerchantContext.set("MERCHANT0001", "tester", "USR0021");
+                    MerchantContext.set("MERCHANT0001", "tester", "USR0001");
                     startGate.await();
 
                     // 统一顺序：先 user 行，再 ai_session 行
-                    aiSessionMapper.lockUserId("USR0021");
+                    aiSessionMapper.lockUserId("USR0001");
                     aiSessionMapper.lockById(sessionId);
 
                     // 插子表记录：外键会对 ai_session 行加锁，正是原死锁的触发点
@@ -226,7 +226,7 @@ class AiSessionConcurrentLockTest {
     @Test
     @DisplayName("lockUserId 能返回激活会话ID")
     void lockUserId能返回激活会话ID() {
-        String activeId = aiSessionMapper.lockUserId("USR0021");
+        String activeId = aiSessionMapper.lockUserId("USR0001");
 
         // root 用户的 active_ai_session_id 默认可能为空，这里只要求方法可执行
         // 且不会抛异常；非空时必须是合法会话 ID。
@@ -260,7 +260,7 @@ class AiSessionConcurrentLockTest {
         for (int i = 0; i < THREADS; i++) {
             pool.submit(() -> {
                 try {
-                    MerchantContext.set("MERCHANT0001", "tester", "USR0021");
+                    MerchantContext.set("MERCHANT0001", "tester", "USR0001");
                     startGate.await();
 
                     aiAssistantService.createSession(concurrentTitle);
