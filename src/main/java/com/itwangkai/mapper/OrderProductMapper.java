@@ -29,8 +29,9 @@ public interface OrderProductMapper {
     List<OrderProduct> listByIds(@Param("merchantId") String merchantId,
                                  @Param("ids") List<String> ids);
 
-    @Select("select product_id as productId, coalesce(sum(subtotal), 0) as revenue " +
-            "from order_product where merchant_id = #{merchantId} group by product_id")
+    @Select("select product_id as productId, coalesce(sum(subtotal), 0) as revenue, "
+            + "coalesce(sum(quantity), 0) as salesQuantity "
+            + "from order_product where merchant_id = #{merchantId} group by product_id")
     List<Map<String, Object>> sumRevenueByProduct(String merchantId);
 
     /**

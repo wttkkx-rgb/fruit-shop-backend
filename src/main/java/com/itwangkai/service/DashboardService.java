@@ -176,19 +176,58 @@ public class DashboardService {
         return distribution;
     }
 
+    /** 从聚合结果里取某个商品的销售额，缺行或空值都按 0 处理。 */
+    private static BigDecimal revenueOf(Map<String, Map<String, Object>> aggregate, String productId) {
+        Object value = columnOf(aggregate.get(productId), "revenue");
+
+        return value == null ? BigDecimal.ZERO : new BigDecimal(value.toString());
+    }
+
+    /** 从聚合结果里取某个商品的销量（按件数）。 */
+    private static long salesQuantityOf(Map<String, Map<String, Object>> aggregate, String productId) {
+        Object value = columnOf(aggregate.get(productId), "salesQuantity");
+
+        return value == null ? 0L : Long.parseLong(value.toString());
+    }
+
+    /**
+     * 取 Map 里的列值，忽略大小写。
+     *
+     * <p>MyBatis 把结果行装进 Map 时，key 用的是 JDBC 的列标签，
+     * 不同驱动/配置下大小写并不稳定（{@code salesQuantity} 可能变成
+     * {@code salesquantity}）。这里做一次无关大小写的查找，避免销量悄悄变成 0。
+     */
+    private static Object columnOf(Map<String, Object> row, String column) {
+        if (row == null) {
+            return null;
+        }
+
+        for (Map.Entry<String, Object> entry : row.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(column)) {
+                return entry.getValue();
+            }
+        }
+
+        return null;
+    }
+
     private List<Map<String, Object>> buildHotProducts(List<Product> products) {
-        Map<String, BigDecimal> revenueByProduct = orderProductMapper
+        // 一张表里同时拿到该商品的销售额与销量。
+        //
+        // 原先「销售额」取自订单聚合、「销量」却取 product.sales 这个静态列：
+        // 种子数据里两者从来对不上，界面上于是出现「阳光玫瑰葡萄 268 件 / ¥759」
+        // 这种自相矛盾的行（268 × 69 ≠ 759）。两个指标必须同源。
+        Map<String, Map<String, Object>> aggregate = orderProductMapper
                 .sumRevenueByProduct(MerchantContext.merchantId())
                 .stream()
                 .collect(Collectors.toMap(
                         row -> String.valueOf(row.get("productId")),
-                        row -> new BigDecimal(row.get("revenue").toString()),
+                        row -> row,
                         (first, second) -> first));
 
         List<Product> ranked = products.stream()
                 .sorted(Comparator.comparing(
-                        (Product product) -> revenueByProduct.getOrDefault(
-                                product.getId(), BigDecimal.ZERO),
+                        (Product product) -> revenueOf(aggregate, product.getId()),
                         Comparator.reverseOrder()))
                 .limit(5)
                 .toList();
@@ -201,9 +240,8 @@ public class DashboardService {
             item.put("rank", rank++);
             item.put("productId", product.getId());
             item.put("name", product.getName());
-            item.put("sales", product.getSales());
-            item.put("revenue", revenueByProduct.getOrDefault(
-                    product.getId(), BigDecimal.ZERO));
+            item.put("sales", salesQuantityOf(aggregate, product.getId()));
+            item.put("revenue", revenueOf(aggregate, product.getId()));
             hotProducts.add(item);
         }
 
