@@ -68,7 +68,7 @@ class InventoryServiceAdjustStockTest {
 
         // lenient：个别用例会把返回值改掉或压根不查商品（例如商品不存在），
         // 用严格模式会把这些「没被用到」的桩报成 UnnecessaryStubbing
-        lenient().when(productMapper.getById(MERCHANT_ID, PRODUCT_ID))
+        lenient().when(productMapper.lockById(MERCHANT_ID, PRODUCT_ID))
                 .thenReturn(product(10, "红富士苹果"));
     }
 
@@ -270,7 +270,7 @@ class InventoryServiceAdjustStockTest {
     /** 库存为 null 视为 0，不因为一条脏数据就抛 NPE。 */
     @Test
     void nullStockIsTreatedAsZero() {
-        lenient().when(productMapper.getById(MERCHANT_ID, PRODUCT_ID))
+        lenient().when(productMapper.lockById(MERCHANT_ID, PRODUCT_ID))
                 .thenReturn(product(null, "库存未初始化"));
 
         inventoryService.adjustStock(PRODUCT_ID, "increase", 3, "补货", OPERATOR);

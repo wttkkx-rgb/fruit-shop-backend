@@ -17,7 +17,10 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -42,34 +45,38 @@ class AiAssistantServiceTest {
 
     @Test
     void overview今日无订单时今日销售额为0() {
-        LocalDateTime past = LocalDate.now().minusDays(2).atTime(10, 0);
-
-        when(orderMapper.list(anyString())).thenReturn(List.of(
-                order("O1", past, "233.00")));
-        when(productMapper.list(anyString())).thenReturn(List.of());
+        when(orderMapper.overviewStatistics(anyString(), any())).thenReturn(Map.of(
+                "todaySales", 0, "todayOrderCount", 0L, "pendingShipmentCount", 0L));
+        when(productMapper.inventoryStatistics(anyString())).thenReturn(Map.of(
+                "lowStockCount", 0L));
 
         Map<String, Object> result = aiAssistantService.overview();
 
         assertEquals(0, new BigDecimal(result.get("todaySales").toString()).intValue());
         assertEquals(0L, ((Number) result.get("todayOrderCount")).longValue());
+        assertEquals(0L, ((Number) result.get("pendingShipmentCount")).longValue());
+        assertEquals(0L, ((Number) result.get("lowStockCount")).longValue());
     }
 
     @Test
-    void overview今日销售额只统计当天订单() {
-        // 固定取「今天中午」：用 now().minusHours(1) 在午夜前后跑会跨到昨天，
-        // 测试结果取决于几点执行（凌晨跑必挂），属于日期边界脆弱写法
-        LocalDateTime todayNoon = LocalDate.now().atTime(12, 0);
-
-        when(orderMapper.list(anyString())).thenReturn(List.of(
-                order("O1", todayNoon, "100.00"),
-                order("O2", todayNoon.minusDays(4), "999.00")));
-        when(productMapper.list(anyString())).thenReturn(List.of());
+    void overview从聚合结果取数不再读整表() {
+        // overview 已改为 SQL 聚合：本用例钉住「数字来自聚合行、不回退到全表遍历」
+        when(orderMapper.overviewStatistics(anyString(), any())).thenReturn(Map.of(
+                "todaySales", new BigDecimal("100.00"),
+                "todayOrderCount", 1L,
+                "pendingShipmentCount", 3L));
+        when(productMapper.inventoryStatistics(anyString())).thenReturn(Map.of(
+                "lowStockCount", 4L));
 
         Map<String, Object> result = aiAssistantService.overview();
 
         assertEquals(0, new BigDecimal("100.00").compareTo(
                 new BigDecimal(result.get("todaySales").toString())));
         assertEquals(1L, ((Number) result.get("todayOrderCount")).longValue());
+        assertEquals(3L, ((Number) result.get("pendingShipmentCount")).longValue());
+        assertEquals(4L, ((Number) result.get("lowStockCount")).longValue());
+        verify(orderMapper, never()).list(anyString());
+        verify(productMapper, never()).list(anyString());
     }
 
     @Test

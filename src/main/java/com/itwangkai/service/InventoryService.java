@@ -138,19 +138,23 @@ public class InventoryService {
      * {@code int unsigned}：不先挡住，「没传原因」会在 insert 时撞 NOT NULL
      * 变成一句「数据库操作失败」，超长原因撞截断、负数撞 unsigned 越界，
      * 三种情况用户都看不出到底哪里填错了。
+     *
+     * <p>⚠️ 商品行必须用 {@code lockById} 加锁读取。库存调整是
+     * 「读库存 → 计算 → 写回」三步，普通读会让两个并发调整读到同一个旧值、
+     * 后写覆盖先写——一笔加库存凭空蒸发。入参校验放在加锁之前，
+     * 让参数错误的请求根本不碰行锁。
      */
     @Transactional
     public Map<String, Object> adjustStock(String productId, String adjustmentType,
                                            Integer quantity, String reason, String operator) {
-        Product product = productMapper.getById(MerchantContext.merchantId(), productId);
+        validateAdjustment(adjustmentType, quantity, reason);
+
+        Product product = productMapper.lockById(MerchantContext.merchantId(), productId);
 
         if (product == null) {
             throw new RuntimeException("商品不存在");
         }
 
-        validateAdjustment(adjustmentType, quantity, reason);
-
-        // 接口层已经 trim 过一遍，但业务层是公开方法，别指望调用方替我们清空白
         String normalizedReason = reason.trim();
 
         int before = product.getStock() == null ? 0 : product.getStock();
@@ -198,9 +202,12 @@ public class InventoryService {
         // 库存已经改了却不提醒，比多一条通知糟得多。
         notificationService.notifyStockChanged(product, before, after);
 
-        Product updated = productMapper.getById(MerchantContext.merchantId(), productId);
+        // product 是行锁下读出的行，行锁保证了从读到写之间没人改过它：
+        // 直接在实体上落最终值返回，省掉一次回读查询。
+        product.setStock(after);
+        product.setUpdateTime(now);
 
-        return Map.of("product", updated, "record", record);
+        return Map.of("product", product, "record", record);
     }
 
     /**

@@ -34,7 +34,7 @@ class AiActionExecutorTest {
         product.setId("P1");
         product.setName("云南蓝莓");
         product.setStock(3);
-        when(productMapper.getById("MERCHANT0001", "P1")).thenReturn(product);
+        when(productMapper.lockById("MERCHANT0001", "P1")).thenReturn(product);
         AiActionExecutor executor = executor(productMapper, mock(OrderMapper.class), mock(AfterSalesMapper.class));
 
         String result = executor.execute("update_stock",
@@ -50,7 +50,7 @@ class AiActionExecutorTest {
     @Test
     void 调整库存商品不存在时报错() {
         ProductMapper productMapper = mock(ProductMapper.class);
-        when(productMapper.getById("MERCHANT0001", "P9")).thenReturn(null);
+        when(productMapper.lockById("MERCHANT0001", "P9")).thenReturn(null);
         AiActionExecutor executor = executor(productMapper, mock(OrderMapper.class), mock(AfterSalesMapper.class));
 
         assertThrows(IllegalArgumentException.class,
@@ -71,11 +71,34 @@ class AiActionExecutorTest {
                 () -> executor.execute("update_order_status", Map.of("orderId", "O1", "status", "paid"), "AI"));
 
         String result = executor.execute("update_order_status",
-                Map.of("orderId", "O1", "status", "completed"), "AI");
-        assertTrue(result.contains("\"status\":\"completed\""));
+                Map.of("orderId", "O1", "status", "shipped"), "AI");
+        assertTrue(result.contains("\"status\":\"shipped\""));
         verify(orderMapper).updateStatus(org.mockito.ArgumentMatchers.eq("MERCHANT0001"),
-                org.mockito.ArgumentMatchers.eq("O1"), org.mockito.ArgumentMatchers.eq("completed"),
+                org.mockito.ArgumentMatchers.eq("O1"), org.mockito.ArgumentMatchers.eq("shipped"),
                 org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void 订单状态不允许倒流() {
+        ProductMapper productMapper = mock(ProductMapper.class);
+        OrderMapper orderMapper = mock(OrderMapper.class);
+        Order order = new Order();
+        order.setId("O1");
+        order.setOrderStatus("completed");
+        when(orderMapper.getById("MERCHANT0001", "O1")).thenReturn(order);
+        AiActionExecutor executor = executor(productMapper, orderMapper, mock(AfterSalesMapper.class));
+
+        // 已完成是终态：不能改回已发货，也不能取消
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> executor.execute("update_order_status", Map.of("orderId", "O1", "status", "shipped"), "AI"));
+        assertTrue(error.getMessage().contains("不允许变更为"));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> executor.execute("update_order_status", Map.of("orderId", "O1", "status", "cancelled"), "AI"));
+
+        verify(orderMapper, org.mockito.Mockito.never()).updateStatus(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -117,12 +140,20 @@ class AiActionExecutorTest {
         product.setName("云南蓝莓");
         product.setPrice(new BigDecimal("15.00"));
         when(productMapper.getById("MERCHANT0001", "P1")).thenReturn(product);
+        when(productMapper.updatePrice(org.mockito.ArgumentMatchers.eq("MERCHANT0001"),
+                org.mockito.ArgumentMatchers.eq("P1"),
+                org.mockito.ArgumentMatchers.eq(new BigDecimal("18.50")),
+                org.mockito.ArgumentMatchers.any())).thenReturn(1);
         AiActionExecutor executor = executor(productMapper, mock(OrderMapper.class), mock(AfterSalesMapper.class));
 
         String result = executor.execute("update_product_price",
                 Map.of("productId", "P1", "price", 18.5), "AI 助手");
 
         assertTrue(result.contains("\"price\":18.50"));
+        verify(productMapper).updatePrice(org.mockito.ArgumentMatchers.eq("MERCHANT0001"),
+                org.mockito.ArgumentMatchers.eq("P1"),
+                org.mockito.ArgumentMatchers.eq(new BigDecimal("18.50")),
+                org.mockito.ArgumentMatchers.any());
         assertThrows(IllegalArgumentException.class,
                 () -> executor.execute("update_product_price", Map.of("productId", "P1", "price", -1), "AI"));
     }

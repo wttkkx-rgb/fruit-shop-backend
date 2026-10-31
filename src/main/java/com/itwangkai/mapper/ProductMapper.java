@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -75,4 +76,29 @@ public interface ProductMapper {
     long countUnfinishedOrdersByProduct(
             @Param("merchantId") String merchantId,
             @Param("productId") String productId);
+
+    /**
+     * 按主键加排他锁读取商品（SELECT ... FOR UPDATE）。
+     *
+     * <p>库存调整是「读库存 → 计算 → 写回」的三步，若用普通读，
+     * 两个并发调整会读到同一个旧库存、各写回各的结果，后写覆盖先写——
+     * 一笔加库存凭空消失。加行锁后，同一商品的调整在事务层面串行化。
+     * 调用方必须处于事务内（adjustStock / AI 提案确认均已开启）。
+     */
+    @Select("select * from product where id = #{id} and merchant_id = #{merchantId} for update")
+    Product lockById(@Param("merchantId") String merchantId, @Param("id") String id);
+
+    /**
+     * 只改价格的专用语句。
+     *
+     * <p>取代 {@link #update(Product)} 全列 UPDATE：全列更新会把读出来的
+     * 旧值整行写回，与并发的库存调整互踩——改一次价格可能把别人刚改的
+     * 库存悄悄还原。价格修改只允许触碰 price 与 update_time 两列。
+     */
+    @Update("update product set price = #{price}, update_time = #{updateTime} " +
+            "where id = #{id} and merchant_id = #{merchantId}")
+    int updatePrice(@Param("merchantId") String merchantId,
+                    @Param("id") String id,
+                    @Param("price") BigDecimal price,
+                    @Param("updateTime") LocalDateTime updateTime);
 }

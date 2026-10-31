@@ -175,8 +175,9 @@ public class AiLlmTools {
         return createProposal("ship_order", args);
     }
 
-    @Tool("生成「修改订单状态」待确认提案。目标状态仅允许 shipped 已发货 / "
-            + "completed 已完成 / cancelled 已取消")
+    @Tool("生成「修改订单状态」待确认提案。状态流转有方向：待付款(pendingPayment)只能取消；"
+            + "待发货(pendingShipment)可发货(shipped)或取消(cancelled)；已发货(shipped)只能完成(completed)；"
+            + "已完成/已取消是终态，不能再变更")
     public String proposeUpdateOrderStatus(
             @P("订单 ID") String orderId,
             @P("目标状态，仅允许 shipped / completed / cancelled") String status) {

@@ -5,25 +5,24 @@ import com.itwangkai.mapper.AiMessageMapper;
 import com.itwangkai.pojo.AiMessage;
 import com.itwangkai.service.AiLlmAssistant;
 import com.itwangkai.service.AiLlmTools;
+import com.itwangkai.service.AiModelRegistry;
 import com.itwangkai.service.ContextAwareToolExecutor;
 import dev.langchain4j.agent.tool.Tool;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.agent.tool.ToolSpecifications;
 import dev.langchain4j.memory.chat.ChatMemoryProvider;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
-import dev.langchain4j.model.openai.OpenAiChatModel;
-import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
+import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.tool.DefaultToolExecutor;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.lang.reflect.Method;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -37,6 +36,9 @@ import java.util.concurrent.Executors;
  *
  * <p>不走 {@code @AiService} 自动装配的原因见 {@link AiLlmAssistant} 的类注释：
  * 需要把对话记忆接到项目已有的 {@code ai_message} 表，并统一控制模型参数来源。
+ *
+ * <p>模型实例由 {@link AiModelRegistry} 持有并支持运行时热切换——本类只负责
+ * 把「可切换的模型」与工具集、记忆组装成 AiServices，装配完成后不再变动。
  */
 @Configuration
 public class AiConfig {
@@ -46,105 +48,25 @@ public class AiConfig {
     /** 参与模型上下文的历史消息条数上限，沿用原 AiDeepSeekRouter 的取值。 */
     private static final int HISTORY_WINDOW_SIZE = 20;
 
-    /** 框架用于指定 HTTP 客户端实现的系统属性名（见 langchain4j-core HttpClientBuilderLoader）。 */
-    private static final String HTTP_CLIENT_FACTORY_PROPERTY = "langchain4j.http.clientBuilderFactory";
-
-    /** JDK 内置 HttpClient 实现，避免与 Spring RestClient 实现产生二义性。 */
-    private static final String JDK_HTTP_CLIENT_FACTORY =
-            "dev.langchain4j.http.client.jdk.JdkHttpClientBuilderFactory";
-
-    @Value("${langchain4j.open-ai.chat-model.base-url}")
-    private String baseUrl;
-
-    @Value("${langchain4j.open-ai.chat-model.api-key:}")
-    private String apiKey;
-
-    @Value("${langchain4j.open-ai.chat-model.model-name}")
-    private String modelName;
-
-    @Value("${langchain4j.open-ai.chat-model.max-tokens:4096}")
-    private int maxTokens;
-
-    @Value("${langchain4j.open-ai.chat-model.temperature:0.3}")
-    private double temperature;
-
     /**
-     * 单次模型请求超时。
+     * 同步对话模型：来自 {@link AiModelRegistry} 的热切换包装器。
      *
-     * <p>配置里一直有 {@code langchain4j.open-ai.chat-model.timeout=60s}，
-     * 但本类是<b>手工构建</b> {@link OpenAiChatModel} 的，starter 不会自动读取
-     * 这个键 —— 不在这里显式绑定，配置就是一句空话（此前也确实被忽略了）。
-     */
-    @Value("${langchain4j.open-ai.chat-model.timeout:60s}")
-    private Duration timeout;
-
-    /**
-     * OpenAI 兼容协议对话模型。
-     *
-     * <p>DeepSeek 与通义千问（兼容模式）均接入此 Bean，切换模型只需改配置里的
-     * {@code base-url} 与 {@code model-name}，无需改代码。
+     * <p>DeepSeek 与通义千问（兼容模式）均接入此 Bean，切换模型在
+     * 「系统设置」页完成，无需改代码或重启。
      *
      * <p><b>注意</b>：api-key 允许为空——此时模型仍会被创建，但调用会失败，
      * 由 {@code AiAssistantService} 捕获异常后降级到离线规则模式。
      * 这样设计是为了保留「无 Key 也能演示」的能力。
      */
     @Bean
-    public OpenAiChatModel businessChatModel() {
-        // 显式指定 HTTP 客户端实现。
-        // LangChain4j 在 classpath 上同时发现 Spring RestClient 与 JDK HttpClient 两套实现时
-        // 会拒绝启动，并提示用 langchain4j.http.clientBuilderFactory 系统属性二选一。
-        // 选用 JDK 实现可少依赖 Spring 的 ClientHttpRequestFactory，启动更快。
-        // 注意：框架读取的是「系统属性」而非 Spring 配置项，必须在此显式设置。
-        if (System.getProperty(HTTP_CLIENT_FACTORY_PROPERTY) == null) {
-            System.setProperty(HTTP_CLIENT_FACTORY_PROPERTY, JDK_HTTP_CLIENT_FACTORY);
-        }
-
-        log.info("装配 AI 对话模型：model={} baseUrl={} apiKey已配置={} timeout={} maxRetries=0",
-                modelName, baseUrl, apiKey != null && !apiKey.isBlank(), timeout);
-        return OpenAiChatModel.builder()
-                .baseUrl(baseUrl)
-                .apiKey(apiKey == null ? "" : apiKey)
-                .modelName(modelName)
-                .maxTokens(maxTokens)
-                .temperature(temperature)
-                .timeout(timeout)
-                // 不打印请求/响应体，避免日志泄露用户数据与提示词
-                .logRequests(false)
-                .logResponses(false)
-                // 关闭自动重试，由上层统一降级。
-                //
-                // 这里必须显式写 0：LangChain4j 的 OpenAiChatModel **默认 maxRetries=3**，
-                // 不设就会在下面这类「重试也不会好」的错误上退避重试三次：
-                //   - 401/403：Key 无效、免费额度耗尽（AllocationQuota.FreeTierOnly）
-                //   - 配额类 4xx：需去控制台处理，重试无意义
-                // 后果是每次对话在降级前先卡约 2 分钟，商家以为系统坏了。
-                // 关掉后失败立即返回，上层马上走本地规则并追加 FALLBACK_NOTICE。
-                .maxRetries(0)
-                .build();
+    public ChatModel businessChatModel(AiModelRegistry registry) {
+        return registry.chatModel();
     }
 
-    /**
-     * OpenAI 兼容协议<b>流式</b>对话模型，与 {@link #businessChatModel()} 同源同参，
-     * 供 {@code AiLlmAssistant#chatStream}（SSE 推流）使用。
-     *
-     * <p>参数与同步版保持一字不差（base-url / key / model / 温度 / 超时），
-     * 切换模型仍然只改配置。流式模型没有 maxRetries 概念，失败由上层
-     * {@code AiAssistantService} 捕获后降级到本地规则分析，与同步路径一致。
-     */
+    /** 流式对话模型：与同步版同一个注册表，热切换后两者一起换。 */
     @Bean
-    public OpenAiStreamingChatModel businessStreamingChatModel() {
-        log.info("装配 AI 流式对话模型：model={} baseUrl={} apiKey已配置={} timeout={}",
-                modelName, baseUrl, apiKey != null && !apiKey.isBlank(), timeout);
-        return OpenAiStreamingChatModel.builder()
-                .baseUrl(baseUrl)
-                .apiKey(apiKey == null ? "" : apiKey)
-                .modelName(modelName)
-                .maxTokens(maxTokens)
-                .temperature(temperature)
-                .timeout(timeout)
-                .logRequests(false)
-                .logResponses(false)
-                .build();
+    public StreamingChatModel businessStreamingChatModel(AiModelRegistry registry) {
+        return registry.streamingModel();
     }
 
     /**
@@ -196,8 +118,8 @@ public class AiConfig {
      * 包装器直接透传，行为不变。
      */
     @Bean
-    public AiLlmAssistant aiLlmAssistant(OpenAiChatModel businessChatModel,
-                                        OpenAiStreamingChatModel businessStreamingChatModel,
+    public AiLlmAssistant aiLlmAssistant(ChatModel businessChatModel,
+                                        StreamingChatModel businessStreamingChatModel,
                                         AiLlmTools tools,
                                         ChatMemoryProvider memoryProvider) {
         Map<ToolSpecification, ToolExecutor> toolExecutors = new LinkedHashMap<>();

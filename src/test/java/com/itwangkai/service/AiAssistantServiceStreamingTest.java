@@ -95,7 +95,10 @@ class AiAssistantServiceStreamingTest {
         // 提交即执行，回调同步触发，便于断言
         ReflectionTestUtils.setField(service, "aiStreamExecutor",
                 (java.util.concurrent.Executor) Runnable::run);
-        ReflectionTestUtils.setField(service, "llmApiKey", "test-key");
+        // 模型配置改为运行时动态读取：mock 成「已配置」，走真实模型路径
+        AiModelConfigService modelConfigService = org.mockito.Mockito.mock(AiModelConfigService.class);
+        org.mockito.Mockito.lenient().when(modelConfigService.isConfigured()).thenReturn(true);
+        ReflectionTestUtils.setField(service, "aiModelConfigService", modelConfigService);
 
         MerchantContext.set(MERCHANT, "测试操作人", "USR0001");
         // lenient：空内容用例在走到会话逻辑前就抛错，这两个 stub 不一定被用到

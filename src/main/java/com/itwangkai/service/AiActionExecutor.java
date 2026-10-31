@@ -30,6 +30,20 @@ public class AiActionExecutor {
     private static final Set<String> AFTER_SALES_STATUSES = Set.of("approved", "rejected", "completed");
     private static final Set<String> PRODUCT_STATUSES = Set.of("onSale", "offSale");
 
+    /**
+     * 订单状态机：当前状态 → 允许流转到的目标状态集合。
+     *
+     * <p>AI 提案是订单状态变更的<b>唯一入口</b>（后端没有手动改状态的接口），
+     * 因此这道校验就是订单状态机的全部。规则与线下水果店一致：
+     * 待付款只能取消；待发货可发货或取消；已发货只能完成；
+     * 已完成、已取消、售后中都是终态，不允许再流转——
+     * 没有「把已完成订单改回已发货」这种时光倒流。
+     */
+    private static final Map<String, Set<String>> ORDER_TRANSITIONS = Map.of(
+            "pendingPayment", Set.of("cancelled"),
+            "pendingShipment", Set.of("shipped", "cancelled"),
+            "shipped", Set.of("completed"));
+
     private final ProductMapper productMapper;
     private final OrderMapper orderMapper;
     private final AfterSalesMapper afterSalesMapper;
@@ -77,7 +91,14 @@ public class AiActionExecutor {
         if (newStock < 0) {
             throw new IllegalArgumentException("库存不能为负数");
         }
-        Product product = requireProduct(productId);
+
+        // 事务由 AiActionController.confirm 开启，这里可以安全地加行锁：
+        // 避免「读库存 → 记录前后值 → 写回」与手动库存调整并发时互相覆盖。
+        Product product = productMapper.lockById(MerchantContext.merchantId(), productId);
+        if (product == null) {
+            throw new IllegalArgumentException("商品不存在: " + productId);
+        }
+
         LocalDateTime now = LocalDateTime.now();
         int beforeStock = product.getStock() == null ? 0 : product.getStock();
 
@@ -141,6 +162,17 @@ public class AiActionExecutor {
             throw new IllegalArgumentException("非法订单状态: " + status);
         }
         Order order = requireOrder(orderId);
+        String current = order.getOrderStatus();
+
+        // 终态与未定义流转一律拒绝：提案虽然要人确认，但执行器不能
+        // 把「已完成」的订单再改回「已发货」——确认的是操作，不是倒流。
+        Set<String> allowed = ORDER_TRANSITIONS.get(current == null ? "" : current);
+
+        if (allowed == null || !allowed.contains(status)) {
+            throw new IllegalArgumentException(
+                    "订单当前状态为 " + current + "，不允许变更为 " + status);
+        }
+
         orderMapper.updateStatus(MerchantContext.merchantId(), orderId, status, LocalDateTime.now());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("orderId", orderId);
@@ -182,13 +214,21 @@ public class AiActionExecutor {
             throw new IllegalArgumentException("价格必须大于 0");
         }
         Product product = requireProduct(productId);
-        product.setPrice(BigDecimal.valueOf(price));
-        product.setUpdateTime(LocalDateTime.now());
-        productMapper.update(product);
+        BigDecimal newPrice = BigDecimal.valueOf(price).setScale(2, RoundingMode.HALF_UP);
+
+        // 必须走只触碰 price / update_time 的专用语句：全列 UPDATE 会把
+        // 读出来的旧行整行写回，并发的库存调整会被这次改价悄悄覆盖掉。
+        int affected = productMapper.updatePrice(MerchantContext.merchantId(), productId,
+                newPrice, LocalDateTime.now());
+
+        if (affected != 1) {
+            throw new IllegalArgumentException("商品不存在或价格未变更: " + productId);
+        }
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("productId", productId);
         result.put("name", product.getName());
-        result.put("price", BigDecimal.valueOf(price).setScale(2, RoundingMode.HALF_UP));
+        result.put("price", newPrice);
         return json(result);
     }
 

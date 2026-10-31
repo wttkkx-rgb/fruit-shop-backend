@@ -17,6 +17,20 @@ public interface OrderMapper {
     List<Order> list(String merchantId);
 
     /**
+     * AI 助手页顶部的经营概览数字，一次聚合查询取齐。
+     *
+     * <p>取代原先把整张订单表读进 JVM 再 stream 过滤的做法——那在订单量
+     * 增长后是每次进 AI 页都全表扫内存。今日口径按 created_at 的日期判断。
+     */
+    @Select("select "
+            + " ifnull(sum(case when date(created_at) = #{statsDate} then total_amount end), 0) as todaySales, "
+            + " coalesce(sum(case when date(created_at) = #{statsDate} then 1 else 0 end), 0) as todayOrderCount, "
+            + " coalesce(sum(case when order_status = 'pendingShipment' then 1 else 0 end), 0) as pendingShipmentCount "
+            + "from orders where merchant_id = #{merchantId}")
+    Map<String, Object> overviewStatistics(@Param("merchantId") String merchantId,
+                                           @Param("statsDate") java.time.LocalDate statsDate);
+
+    /**
      * 订单分页查询，筛选条件下推 SQL 并用 LIMIT/OFFSET 分页。
      */
     List<Order> listByFilter(@Param("merchantId") String merchantId,

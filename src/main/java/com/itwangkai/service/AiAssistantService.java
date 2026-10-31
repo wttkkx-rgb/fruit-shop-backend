@@ -78,13 +78,14 @@ public class AiAssistantService {
     private AiActionProposalMapper aiActionProposalMapper;
 
     /**
-     * 是否配置了模型 API Key。
+     * 模型配置服务：判断「是否配置了 API Key」改为运行时动态读取——
+     * 管理员在系统设置页保存配置后立即生效，本类不再持有启动期的静态快照。
      *
      * <p>未配置时直接走本地分析，连模型都不调——否则每次对话都要等一轮网络超时
      * 才降级，商家体验很差。
      */
-    @Value("${langchain4j.open-ai.chat-model.api-key:}")
-    private String llmApiKey;
+    @Autowired
+    private AiModelConfigService aiModelConfigService;
 
     /**
      * 自身代理。用于在类内部调用带 {@code @Transactional} 的方法时，仍能走 Spring AOP。
@@ -112,37 +113,38 @@ public class AiAssistantService {
     @org.springframework.beans.factory.annotation.Qualifier("aiStreamExecutor")
     private java.util.concurrent.Executor aiStreamExecutor;
 
+    /**
+     * AI 页顶部概览：订单三个数字一次聚合查询、低库存走既有商品聚合，
+     * 不再把整表实体读进内存过滤（与 Dashboard 的全量加载是两回事，
+     * 那边的重构另算）。
+     */
     public Map<String, Object> overview() {
-        List<Order> orders = orderMapper.list(MerchantContext.merchantId());
-        List<Product> products = productMapper.list(MerchantContext.merchantId());
-
         LocalDate statsDate = LocalDate.now();
 
-        BigDecimal todaySales = orders.stream()
-                .filter(order -> order.getCreatedAt().toLocalDate().equals(statsDate))
-                .map(order -> order.getTotalAmount() == null
-                        ? BigDecimal.ZERO : order.getTotalAmount())
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        long todayOrderCount = orders.stream()
-                .filter(order -> order.getCreatedAt().toLocalDate().equals(statsDate))
-                .count();
-
-        long lowStockCount = products.stream()
-                .filter(product -> (product.getStock() == null ? 0 : product.getStock()) < 10)
-                .count();
-
-        long pendingShipmentCount = orders.stream()
-                .filter(order -> "pendingShipment".equals(order.getOrderStatus()))
-                .count();
+        Map<String, Object> orderStats =
+                orderMapper.overviewStatistics(MerchantContext.merchantId(), statsDate);
+        Map<String, Object> productStats =
+                productMapper.inventoryStatistics(MerchantContext.merchantId());
 
         Map<String, Object> result = new HashMap<>();
-        result.put("todaySales", todaySales);
-        result.put("todayOrderCount", todayOrderCount);
-        result.put("lowStockCount", lowStockCount);
-        result.put("pendingShipmentCount", pendingShipmentCount);
+        result.put("todaySales", orderStats == null
+                ? BigDecimal.ZERO : numberToBigDecimal(orderStats.get("todaySales")));
+        result.put("todayOrderCount", longValueOf(orderStats, "todayOrderCount"));
+        result.put("pendingShipmentCount", longValueOf(orderStats, "pendingShipmentCount"));
+        result.put("lowStockCount", longValueOf(productStats, "lowStockCount"));
 
         return result;
+    }
+
+    private static BigDecimal numberToBigDecimal(Object value) {
+        return value instanceof Number number
+                ? new BigDecimal(number.toString()) : BigDecimal.ZERO;
+    }
+
+    private static long longValueOf(Map<String, Object> row, String key) {
+        Object value = row == null ? null : row.get(key);
+
+        return value instanceof Number number ? number.longValue() : 0L;
     }
 
     public List<AiPrompt> prompts() {
@@ -354,7 +356,7 @@ public class AiAssistantService {
     private void runStream(AiStreamContextRegistry.StreamContext context,
                            String sessionId, String content, AiStreamSink sink) {
         try {
-            if (!StringUtils.hasText(llmApiKey)) {
+            if (!aiModelConfigService.isConfigured()) {
                 log.info("未配置 LLM API Key，流式路径直接本地分析。sessionId={}", sessionId);
                 completeWithLocalAnalysis(context, sessionId, content, sink);
                 return;
@@ -743,7 +745,7 @@ public class AiAssistantService {
      * 回调的线程里。同时用 try/finally 清理，避免线程池复用导致串会话。
      */
     private AiReplyOutcome generateReply(String content, String sessionId) {
-        if (!StringUtils.hasText(llmApiKey)) {
+        if (!aiModelConfigService.isConfigured()) {
             log.info("未配置 LLM API Key，使用本地规则分析。sessionId={}", sessionId);
             return new AiReplyOutcome(localReply(content), null);
         }
