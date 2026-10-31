@@ -29,6 +29,8 @@ aliyun.oss.access-key-id=
 aliyun.oss.access-key-secret=
 aliyun.oss.bucket-name=
 aliyun.oss.url-prefix=
+# 可选：新上传图片的存放目录前缀，留空默认 uploads/（建议以 / 结尾，程序会归一化）
+aliyun.oss.key-prefix=
 
 # ---------- 大模型（AI 助手在线模式，可选）----------
 # 留空时 AI 助手自动降级为本地规则分析引擎，功能仍可完整使用

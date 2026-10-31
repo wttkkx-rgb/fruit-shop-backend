@@ -40,7 +40,9 @@ public class OssService {
         String datePath = LocalDate.now().format(
                 DateTimeFormatter.ofPattern("yyyy/MM"));
 
-        String key = "uploads/" + datePath + "/"
+        // 根前缀可配（aliyun.oss.key-prefix），默认 uploads/；
+        // 年月分层保留，避免单目录堆太多对象
+        String key = ossProperties.objectKeyPrefix() + datePath + "/"
                 + System.currentTimeMillis()
                 + "-" + (int) (Math.random() * 10000)
                 + "." + extension;
