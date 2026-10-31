@@ -50,7 +50,13 @@ public interface ProductMapper {
 
     void insert(Product product);
 
-    void update(Product product);
+    /**
+     * 部分更新：只有非 null 的字段会进入 SQL（XML 里用 {@code <set>} 动态拼）。
+     *
+     * <p>返回影响行数，供上层校验「确实改到了」——原先返回 void，改一行不存在的
+     * 记录也会静默成功。
+     */
+    int update(Product product);
 
     @Update("update product set status = #{status}, update_time = #{updateTime} " +
             "where id = #{id} and merchant_id = #{merchantId}")

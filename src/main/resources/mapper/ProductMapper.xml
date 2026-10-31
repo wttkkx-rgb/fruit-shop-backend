@@ -73,8 +73,33 @@
         insert into product (id, merchant_id, sku, name, category, subtitle, image, price, original_price, stock, origin, shipping_place, shelf_life, storage_method, description, status, sales, deleted, created_at, update_time) values (#{id}, #{merchantId}, #{sku}, #{name}, #{category}, #{subtitle}, #{image}, #{price}, #{originalPrice}, #{stock}, #{origin}, #{shippingPlace}, #{shelfLife}, #{storageMethod}, #{description}, #{status}, #{sales}, false, #{createdAt}, #{updateTime})
     </insert>
 
+    <!--
+        部分更新：只写调用方显式给了值的列。
+
+        原实现是全列覆盖，只传一个字段时其余列会被写成 null —— name/category/
+        price 撞 NOT NULL 直接报错，而 origin/shelf_life 这些允许为空的列会被
+        静默清空，属于「改一个字段丢掉一堆数据」。
+        update_time 无条件写入，保证 <set> 永远非空。
+    -->
     <update id="update">
-        update product set name = #{name}, category = #{category}, subtitle = #{subtitle}, image = #{image}, price = #{price}, original_price = #{originalPrice}, stock = #{stock}, origin = #{origin}, shipping_place = #{shippingPlace}, shelf_life = #{shelfLife}, storage_method = #{storageMethod}, description = #{description}, status = #{status}, update_time = #{updateTime} where id = #{id} and merchant_id = #{merchantId}
+        update product
+        <set>
+            <if test="name != null">name = #{name},</if>
+            <if test="category != null">category = #{category},</if>
+            <if test="subtitle != null">subtitle = #{subtitle},</if>
+            <if test="image != null">image = #{image},</if>
+            <if test="price != null">price = #{price},</if>
+            <if test="originalPrice != null">original_price = #{originalPrice},</if>
+            <if test="stock != null">stock = #{stock},</if>
+            <if test="origin != null">origin = #{origin},</if>
+            <if test="shippingPlace != null">shipping_place = #{shippingPlace},</if>
+            <if test="shelfLife != null">shelf_life = #{shelfLife},</if>
+            <if test="storageMethod != null">storage_method = #{storageMethod},</if>
+            <if test="description != null">description = #{description},</if>
+            <if test="status != null">status = #{status},</if>
+            update_time = #{updateTime}
+        </set>
+        where id = #{id} and merchant_id = #{merchantId}
     </update>
 
     <select id="countUnfinishedOrdersByProduct" resultType="long">
