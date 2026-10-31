@@ -62,6 +62,20 @@ public class EmpController {
         return Result.success(pageBean);
     }
 
+    /**
+     * 员工统计（全库口径），供列表页顶部四张卡片使用。
+     *
+     * <p>必须声明在 {@code @GetMapping("/{id}")} 之前？
+     * 其实不必 —— Spring 的路径匹配里精确字面量优先于路径变量，
+     * {@code /merchant/statistics} 不会被 {@code /merchant/{id}} 抢走。
+     * 放在这里只是让「列表 → 统计 → 单个」读起来顺一些。
+     */
+    @RequireAdmin
+    @GetMapping("/statistics")
+    public Result statistics() {
+        return Result.success(empService.statistics());
+    }
+
     @RequireAdmin
     @PostMapping
     public Result add(Emp emp) {

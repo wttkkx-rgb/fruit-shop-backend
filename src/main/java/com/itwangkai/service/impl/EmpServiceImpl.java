@@ -20,6 +20,7 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 @Service
@@ -46,6 +47,20 @@ public class EmpServiceImpl implements EmpService {
         Page<Emp> p = (Page<Emp>) empList;
 
         return new PageBean(p.getTotal(), p.getResult());
+    }
+
+    @Override
+    public Map<String, Long> statistics() {
+        String merchantId = MerchantContext.merchantId();
+
+        long total = empMapper.countAll(merchantId);
+        long active = empMapper.countActive(merchantId);
+
+        return Map.of(
+                "total", total,
+                "activeCount", active,
+                "inactiveCount", total - active,
+                "adminCount", empMapper.countAdmin(merchantId));
     }
 
     @Override

@@ -89,4 +89,21 @@ public interface EmpMapper {
     /** 按用户名查询，用于新增时判重。 */
     @Select("select count(*) from `user` where username = #{username}")
     long countByUsername(@Param("username") String username);
+
+    // ------------------------------------------------------------------
+    // 统计卡片用的全库计数。
+    //
+    // 之前前端拿「本页 8 条」去算正常/停用/管理员，与「总数」取全库对不上，
+    // 页面上于是出现「21 个员工、只有 8 个正常」这种自相矛盾的数。
+    // 这几个查询统一按全库口径，且都限定 merchant_id。
+    // ------------------------------------------------------------------
+
+    @Select("select count(*) from `user` where merchant_id = #{merchantId}")
+    long countAll(@Param("merchantId") String merchantId);
+
+    @Select("select count(*) from `user` where merchant_id = #{merchantId} and status = 'active'")
+    long countActive(@Param("merchantId") String merchantId);
+
+    @Select("select count(*) from `user` where merchant_id = #{merchantId} and role = 'admin'")
+    long countAdmin(@Param("merchantId") String merchantId);
 }

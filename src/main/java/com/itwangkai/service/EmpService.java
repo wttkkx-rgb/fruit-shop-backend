@@ -6,11 +6,27 @@ import com.itwangkai.pojo.RegisterRequest;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 public interface EmpService {
     // 分页查询员工
     PageBean page(Integer page, Integer pageSize, String name, String gender,
                   LocalDateTime hireDate, LocalDateTime lastLoginAt);
+
+    /**
+     * 员工统计，<b>全库口径</b>，与分页无关。
+     *
+     * <p>为什么单独出接口：列表页顶部四张卡片原先混用两种口径 —— 「员工总数」
+     * 取后端全库 total，另外三个却拿当前页 8 条现算，于是出现
+     * 「21 个员工 / 只有 8 个正常」这种自相矛盾的数字，翻页还会跟着变。
+     *
+     * <p>停用数用「总数 − 正常数」得出，而不是再查一次 {@code status = 'disabled'}：
+     * 库里历史值出现过 {@code disabled} 与 {@code inactive} 两种写法，
+     * 求差能兼容任意残留值。
+     *
+     * @return {@code total} / {@code activeCount} / {@code inactiveCount} / {@code adminCount}
+     */
+    Map<String, Long> statistics();
 
     // 添加员工
     void add(Emp emp);
