@@ -7,6 +7,7 @@ import com.itwangkai.service.AiLlmAssistant;
 import com.itwangkai.service.AiLlmTools;
 import com.itwangkai.service.AiModelRegistry;
 import com.itwangkai.service.ContextAwareToolExecutor;
+import com.itwangkai.service.SafeToolExecutor;
 import dev.langchain4j.agent.tool.Tool;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.agent.tool.ToolSpecifications;
@@ -131,7 +132,12 @@ public class AiConfig {
 
             toolExecutors.put(
                     ToolSpecifications.toolSpecificationFrom(method),
-                    new ContextAwareToolExecutor(new DefaultToolExecutor(tools, method)));
+                    // 内层 Safe：单个工具的参数错误转成文本回给模型，不再让整轮对话失败；
+                    // 外层 ContextAware：流式路径的租户上下文回填与提案 ID 回传
+                    new ContextAwareToolExecutor(
+                            new SafeToolExecutor(
+                                    new DefaultToolExecutor(tools, method),
+                                    method.getName())));
         }
 
         return AiServices.builder(AiLlmAssistant.class)
