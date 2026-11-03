@@ -130,7 +130,12 @@ public class EmpController {
         log.info("根据id查询员工: {}", id);
         Emp emp = empService.getById(id);
 
-        return Result.success(emp);
+        // 查不到要显式报错：原先直接 success(emp) 会把 null 当成功返回，
+        // 前端拿到 code=1 + data=null 去渲染详情页就是白屏。
+        // 商品/订单/客户/会话的详情接口都是这个约定，这里补齐。
+        return emp == null
+                ? Result.error("员工不存在")
+                : Result.success(emp);
     }
 
     @PutMapping
