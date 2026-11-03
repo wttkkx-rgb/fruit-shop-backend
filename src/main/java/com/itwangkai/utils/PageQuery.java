@@ -48,6 +48,14 @@ public final class PageQuery {
 
     /**
      * 关键字预处理，与 SQL 中的 {@code like concat('%', #{keyword}, '%')} 配合使用。
+     *
+     * <p><b>必须转义 LIKE 通配符</b>：{@code %} 和 {@code _} 在 LIKE 里是元字符，
+     * 不处理的话用户搜一个 {@code %} 就等于「匹配任意内容」，一搜返回全表；
+     * 更糟的是这类输入常被拿来做注入探测，返回全量数据会让人误判成漏洞。
+     *
+     * <p>MySQL 的 LIKE 默认转义符是反斜杠，所以这里把 {@code \}、{@code %}、
+     * {@code _} 各自加上反斜杠即可，不必在 SQL 里再写 {@code ESCAPE} 子句。
+     * 反斜杠本身必须先转义，否则用户输入的 {@code \%} 会被拆成「转义符 + 通配符」。
      */
     public static String normalizeKeyword(String keyword) {
         if (keyword == null) {
@@ -56,6 +64,13 @@ public final class PageQuery {
 
         String trimmed = keyword.trim();
 
-        return trimmed.isEmpty() ? null : trimmed;
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+
+        return trimmed
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
     }
 }
